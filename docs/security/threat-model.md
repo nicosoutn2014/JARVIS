@@ -8,7 +8,8 @@ yet implemented.
 
 - The user's source code and the active project's files.
 - The Obsidian brain (personal notes).
-- Secrets: ElevenLabs API key, tokens found inside projects (.env files).
+- Secrets: tokens found inside projects (.env files); no cloud TTS API key in
+  the default Kokoro path (ADR 0006).
 - The machine itself (shell execution capability).
 - Persistent memory and audit logs.
 - LAN control channel (later: phone client).
@@ -22,8 +23,8 @@ yet implemented.
 2. **Frontend ↔ Core:** the webview has no filesystem/shell capabilities
    (minimal Tauri capability file). All power lives in the core.
 3. **Core ↔ Project:** one active project, treated as a logical sandbox.
-4. **Core ↔ Internet:** only ElevenLabs (text-to-speak) initially; later
-   research browsing via an isolated Playwright profile.
+4. **Core ↔ Internet:** none required for voice (Kokoro on loopback, ADR 0006);
+   later research browsing via an isolated Playwright profile.
 
 ## Threats and mitigations
 
@@ -57,14 +58,14 @@ unpermitted one.
 
 API keys or tokens leak into prompts, logs, memory, TTS output, or the repo.
 
-- Secrets live in macOS Keychain; never in source, env files committed to git
-  (.gitignore blocks `.env*`), frontend state, or logs. _(Keychain wiring:
-  Fase 7)_
+- Secrets never live in source, env files committed to git (.gitignore blocks
+  `.env*`), frontend state, or logs. Keychain remains available for any future
+  optional cloud credentials.
 - Tool contract includes a secret-redaction function; audit entries carry a
   `redacted` flag. Long-term memory must never store API keys or raw command
   output.
-- Spoken output passes redaction before leaving for ElevenLabs.
-  _(planned: Fase 7)_
+- Spoken output is redacted in `@jarvis/tts` before synthesis; audio stays on
+  the machine (Kokoro / system / mock). Loopback-only `baseUrl` is enforced.
 
 ### T4 — LAN exposure
 

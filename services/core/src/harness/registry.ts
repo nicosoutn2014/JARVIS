@@ -1,0 +1,62 @@
+import { AgentDefinitionSchema, type AgentDefinition } from '@jarvis/contracts';
+
+/**
+ * Built-in agent registry. Prompt bodies live under agents/<id>/system.md;
+ * definitions here carry purpose, model profile, allowlists, and budgets.
+ *
+ * Only Jarvis (orchestrator) may select and run these agents. Agents have no
+ * delegation tools — recursive agent-to-agent calls are impossible by design.
+ */
+const DEFINITIONS: AgentDefinition[] = [
+  AgentDefinitionSchema.parse({
+    id: 'jarvis',
+    purpose: 'User-facing orchestrator: chat, plan, and delegate to specialist agents.',
+    modelProfileId: 'jarvis-local',
+    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', 'run_command'],
+    maxSteps: 8,
+    timeoutMs: 180_000,
+  }),
+  AgentDefinitionSchema.parse({
+    id: 'coding',
+    purpose: 'Implement and modify code inside the active project.',
+    modelProfileId: 'jarvis-local',
+    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', 'run_command'],
+    maxSteps: 10,
+    timeoutMs: 240_000,
+  }),
+  AgentDefinitionSchema.parse({
+    id: 'architecture',
+    purpose: 'Read-only architectural analysis of the active project.',
+    modelProfileId: 'jarvis-local',
+    allowedTools: ['list_files', 'read_file', 'search_text'],
+    maxSteps: 8,
+    timeoutMs: 180_000,
+  }),
+  AgentDefinitionSchema.parse({
+    id: 'documentation',
+    purpose: 'Draft or update project documentation.',
+    modelProfileId: 'jarvis-local',
+    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch'],
+    maxSteps: 8,
+    timeoutMs: 180_000,
+  }),
+];
+
+const BY_ID = new Map(DEFINITIONS.map((d) => [d.id, d]));
+
+export function listAgentDefinitions(): readonly AgentDefinition[] {
+  return DEFINITIONS;
+}
+
+export function getAgentDefinition(id: string): AgentDefinition {
+  const found = BY_ID.get(id);
+  if (!found) {
+    throw new Error(`Unknown agent: ${id}`);
+  }
+  return found;
+}
+
+/** Specialist agents the planner may select (Jarvis itself is not a plan target). */
+export function listDelegatableAgents(): readonly AgentDefinition[] {
+  return DEFINITIONS.filter((d) => d.id !== 'jarvis');
+}

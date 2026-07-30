@@ -7,8 +7,8 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       path: { type: 'string', description: 'Project-relative directory to list (default ".")' },
-      maxDepth: { type: 'integer', description: 'Max recursion depth (default 3)' },
-      maxEntries: { type: 'integer', description: 'Max entries to return (default 500)' },
+      maxDepth: { type: 'integer', description: 'Max recursion depth (default 2)' },
+      maxEntries: { type: 'integer', description: 'Max entries to return (default 200)' },
     },
   },
   read_file: {

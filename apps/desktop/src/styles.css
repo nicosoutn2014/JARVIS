@@ -231,6 +231,17 @@ body {
   font-size: 0.7rem;
 }
 
+/* "Not verified" is neither success nor failure — amber, not green or red. */
+.activity li[data-status='unverified'] .activity-status,
+.activity li[data-status='unverified'] .activity-title {
+  color: #e8a035;
+}
+
+.activity li[data-status='error'] .activity-status,
+.activity li[data-status='denied'] .activity-status {
+  color: #e86a5c;
+}
+
 .activity-ms {
   color: var(--muted);
   font-size: 0.7rem;

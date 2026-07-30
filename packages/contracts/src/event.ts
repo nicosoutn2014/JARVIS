@@ -4,6 +4,7 @@ import { ProjectSchema } from './project.js';
 import { ToolCallSchema, ToolResultSchema } from './tool.js';
 import { PermissionRequestSchema, PermissionReceiptSchema } from './permission.js';
 import { AuditEntrySchema } from './audit.js';
+import { TaskPlanSchema, VerificationResultSchema } from './agent.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -19,6 +20,19 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('permission.resolved'), request: PermissionRequestSchema }),
   z.object({ type: z.literal('permission.receipt'), receipt: PermissionReceiptSchema }),
   z.object({ type: z.literal('audit.logged'), entry: AuditEntrySchema }),
+  z.object({ type: z.literal('plan.created'), plan: TaskPlanSchema }),
+  z.object({
+    type: z.literal('plan.step.started'),
+    stepId: z.string().min(1),
+    title: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('plan.step.completed'),
+    stepId: z.string().min(1),
+    title: z.string().min(1),
+    ok: z.boolean(),
+  }),
+  z.object({ type: z.literal('verification.completed'), result: VerificationResultSchema }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;

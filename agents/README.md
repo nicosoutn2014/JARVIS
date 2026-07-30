@@ -31,8 +31,11 @@ would be an agent without its safety rules.
 
 ## Current agents
 
-| id       | Purpose                                                  |
-| -------- | -------------------------------------------------------- |
-| `jarvis` | The only agent that talks to the user (master plan §5.1) |
+| id              | Purpose                                                     |
+| --------------- | ----------------------------------------------------------- |
+| `jarvis`        | User-facing orchestrator (chat); may use all project tools  |
+| `coding`        | Implement/modify code (`write_patch`, `run_command`, reads) |
+| `architecture`  | Read-only structural analysis                               |
+| `documentation` | Draft/update docs (`write_patch` + reads)                   |
 
-Fase 3 adds `coding`, `architecture` and `documentation` alongside this one.
+See [harness-fase3.md](../docs/architecture/harness-fase3.md).

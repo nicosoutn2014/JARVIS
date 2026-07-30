@@ -5,10 +5,10 @@
 **Hardware objetivo:** MacBook Pro 2021 · M1 Pro · 16 GB RAM · 512 GB SSD · ~105 GB libres (verificado 2026-07-30)  
 **Cliente secundario:** teléfono dentro de la misma red local  
 **Modo operativo:** copiloto con permisos escalonados  
-**Voz:** ElevenLabs  
+**Voz:** Kokoro (local, loopback) — see ADR 0006  
 **Wake phrase:** `Hey Jarvis`  
 **Idiomas:** responde en el idioma en el que se le habla  
-**Privacidad:** proyectos, memoria, STT, LLMs y ejecución local; solo el texto a sintetizar sale hacia ElevenLabs
+**Privacidad:** proyectos, memoria, STT, TTS, LLMs y ejecución local; sin egress de voz en la configuración por defecto (ADR 0006)
 
 **Decisiones de ejecución (2026-07-30):**
 
@@ -58,7 +58,7 @@ Todo lo que pueda ejecutarse localmente deberá hacerlo:
 - Ejecución de herramientas.
 - Logs y auditoría.
 
-La excepción inicial será ElevenLabs, que recibirá únicamente el texto final que deba pronunciar Jarvis.
+TTS corre en local vía Kokoro (u otro sintetizador compatible en loopback). No hay egress de texto hablado en la configuración por defecto (ADR 0006).
 
 ### 2.2 El harness controla; el LLM propone
 
@@ -132,8 +132,8 @@ No se mostrará razonamiento privado del modelo. Se mostrará evidencia verifica
 └──────┬──────────────┬──────────────┬──────────────┬─────────────────┘
        │              │              │              │
        ▼              ▼              ▼              ▼
-   Ollama       whisper.cpp    sherpa-onnx      ElevenLabs
-   local LLM       local STT     wake word       remote TTS
+   Ollama       whisper.cpp    sherpa-onnx      Kokoro (loopback)
+   local LLM       local STT     wake word       local TTS
        │
        ▼
  Agent runtime + tools
@@ -353,7 +353,7 @@ FOLLOW_UP_WINDOW
 - Whisper no se ejecuta continuamente.
 - Tras despertar, no será necesario repetir `Hey Jarvis` durante una ventana configurable.
 - Idioma de respuesta = idioma detectado en la intervención actual, salvo que el contexto requiera conservar el idioma anterior.
-- La voz de ElevenLabs deberá reproducirse por streaming cuando sea posible.
+- La voz de Kokoro deberá reproducirse por streaming cuando sea posible.
 - Se agregará barge-in después del MVP de conversación.
 
 ### Tecnologías
@@ -362,7 +362,7 @@ FOLLOW_UP_WINDOW
 - Captura: `getUserMedia` en el webview de Tauri, streaming PCM al core por WebSocket. Es el mismo camino que usará el cliente móvil en Fase 11, así que se implementa una sola vez. Una captura nativa (Rust/cpal) queda como optimización posterior si la latencia medida lo justifica.
 - VAD: sherpa-onnx o Silero VAD local.
 - STT: whisper.cpp.
-- TTS: ElevenLabs detrás de una interfaz `TTSProvider`.
+- TTS: Kokoro (loopback) detrás de una interfaz `TTSProvider` (ADR 0006).
 
 ---
 
@@ -997,7 +997,7 @@ Al consultar una decisión, el grafo ilumina el recorrido real entre las notas u
 
 ### Objetivo
 
-Conversación hands-free sin ElevenLabs todavía.
+Conversación hands-free; TTS mock/system hasta cablear Kokoro en el pipeline de audio.
 
 ### Entregables
 
@@ -1015,7 +1015,7 @@ Jarvis despierta por voz, transcribe una orden en español o inglés y responde 
 
 ---
 
-## Fase 7 — ElevenLabs y personalidad
+## Fase 7 — Kokoro TTS y personalidad
 
 ### Objetivo
 
@@ -1023,7 +1023,7 @@ Agregar voz final y comportamiento cinematográfico.
 
 ### Entregables
 
-- `ElevenLabsTTSProvider`.
+- `KokoroProvider` (+ system/mock fallbacks) in `@jarvis/tts`.
 - API key en Keychain.
 - Streaming de audio.
 - Caché temporal opcional.
@@ -1375,26 +1375,25 @@ Requirements:
 - Create interfaces for WakeWordProvider, VadProvider, and SpeechToTextProvider.
 - Provide mock providers for tests.
 
-First make this work with a mock/system TTS. ElevenLabs will be added separately.
+First make this work with mock/system TTS, then wire Kokoro (ADR 0006). No cloud TTS in the default path.
 Document model files, disk size, setup commands, and measured RAM/latency.
 ```
 
-## Prompt 8 — ElevenLabs (Fase 7)
+## Prompt 8 — Kokoro TTS y personalidad (Fase 7)
 
 ```text
-Add ElevenLabs as a replaceable text-to-speech provider.
+Wire Kokoro as the default local text-to-speech provider (ADR 0006).
 
 Requirements:
-- Define TTSProvider with speak, stop, health, and voice configuration.
-- Keep the ElevenLabs API key in macOS Keychain, never localStorage, source files, logs, or frontend state.
-- Voice ID must be configurable.
-- Stream audio when supported.
-- Allow immediate stop/cancel.
+- Define TTSProvider with speak, stop, health, and voice configuration (@jarvis/tts).
+- Default provider is Kokoro on loopback (http://127.0.0.1:8880); reject non-loopback baseUrl.
+- Voice blend and speed must be configurable (default bm_fable(1)+bm_lewis(1) at 1.3).
+- Stream PCM when supported; allow immediate stop/cancel.
 - Send only the final text intended to be spoken.
 - Never send project files, memory records, hidden prompts, tool output, or chain-of-thought.
-- Add redaction safeguards for secrets accidentally present in spoken output.
-- Add a local/system/mock TTS fallback.
-- Add UI for connection test and voice selection without exposing secrets.
+- Redact secrets from spoken output before synthesis.
+- Keep system/mock TTS fallbacks.
+- Add UI for connection test and voice selection (no API keys required for Kokoro).
 - Add usage/error telemetry stored locally.
 
 Jarvis's spoken output should be concise. Detailed technical evidence belongs in the UI.
@@ -1611,7 +1610,7 @@ Mitigación:
 - Confirmación para recuerdos relevantes.
 - Separación estricta por proyecto.
 
-### Dependencia de ElevenLabs
+### Dependencia de Kokoro (local)
 
 Mitigación:
 
@@ -1671,7 +1670,7 @@ Hasta que esto funcione bien, no conviene comenzar la voz ni el 3D.
 1. `Hey Jarvis`.
 2. Transcripción local.
 3. Respuesta en el idioma hablado.
-4. ElevenLabs.
+4. Kokoro (local TTS).
 5. Ventana de follow-up.
 6. Permisos por voz y confirmación visual.
 
@@ -1707,13 +1706,13 @@ Hasta que esto funcione bien, no conviene comenzar la voz ni el 3D.
 - Playwright: https://playwright.dev/docs/intro
 - React Three Fiber: https://r3f.docs.pmnd.rs/
 - SQLite FTS5: https://www.sqlite.org/fts5.html
-- ElevenLabs API: https://elevenlabs.io/docs/api-reference/text-to-speech
+- Kokoro FastAPI (OpenAI-compatible): https://github.com/remsky/Kokoro-FastAPI — ADR 0006
 
 ---
 
 ## 26. Decisión final de arquitectura
 
-La versión inicial de Jarvis será una aplicación Tauri local-first con una UI React reutilizable desde el teléfono, un sidecar Node.js que implementa el harness, Ollama como gateway local de modelos, whisper.cpp para transcripción, sherpa-onnx para `Hey Jarvis`, SQLite para memoria e índice, React Three Fiber para el brain 3D y ElevenLabs como proveedor desacoplado de voz.
+La versión inicial de Jarvis será una aplicación Tauri local-first con una UI React reutilizable desde el teléfono, un sidecar Node.js que implementa el harness, Ollama como gateway local de modelos, whisper.cpp para transcripción, sherpa-onnx para `Hey Jarvis`, SQLite para memoria e índice, React Three Fiber para el brain 3D y Kokoro como proveedor local desacoplado de voz (ADR 0006).
 
 El orden de construcción será:
 
@@ -1726,7 +1725,7 @@ seguridad y contratos
 → brain e indexación
 → grafo 3D
 → voz local
-→ ElevenLabs
+→ Kokoro (loopback)
 → memoria
 → tooling avanzado
 → browser

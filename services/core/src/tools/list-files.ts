@@ -12,8 +12,9 @@ import type { RegisteredTool } from './types.js';
 
 export const ListFilesInputSchema = z.object({
   path: z.string().min(1).default('.'),
-  maxDepth: z.number().int().min(0).max(20).default(3),
-  maxEntries: z.number().int().min(1).max(5000).default(500),
+  // Tight defaults: deep listings dominate prompt tokens / latency (Prompt 4).
+  maxDepth: z.number().int().min(0).max(20).default(2),
+  maxEntries: z.number().int().min(1).max(5000).default(200),
 });
 
 export const ListFilesEntrySchema = z.object({
@@ -36,7 +37,7 @@ export const listFilesDeclaration: ToolDeclaration = {
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 10_000,
-  maxOutputBytes: 256_000,
+  maxOutputBytes: 64_000,
 };
 
 type ListEntry = z.infer<typeof ListFilesEntrySchema>;

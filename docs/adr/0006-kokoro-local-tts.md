@@ -1,0 +1,69 @@
+# ADR 0006 — Local TTS via Kokoro (no cloud voice)
+
+**Status:** accepted · **Date:** 2026-07-30
+
+## Context
+
+The master plan originally treated ElevenLabs as the sole intentional cloud
+egress: only the final text Jarvis would speak would leave the machine. That
+exception conflicted with the local-first goal once a capable local synthesizer
+(Kokoro via an OpenAI-compatible HTTP API on loopback) became the default on
+this machine.
+
+Spoken output is still an output channel (anyone in the room can hear a key),
+so redaction remains mandatory even without network egress.
+
+## Decision
+
+- **Default TTS provider is Kokoro**, reached only at a **loopback** base URL
+  (default `http://127.0.0.1:8880`), OpenAI-compatible `POST /v1/audio/speech`.
+- Default voice blend: `bm_fable(1)+bm_lewis(1)`; default speed `1.3`; PCM
+  24 kHz mono int16 for low-latency playback.
+- Providers are replaceable behind `TTSProvider`: `kokoro` | `system` | `mock`.
+  There is **no** cloud TTS provider in the initial product surface.
+- `baseUrl` must resolve to loopback (`127.0.0.1`, `localhost`, `::1`);
+  non-loopback URLs are rejected before any request is sent.
+- Only the final utterance text is synthesized. Never prompts, tool output,
+  memory, project files, or chain-of-thought.
+- Redact likely secrets from spoken text before synthesis (see `@jarvis/tts`).
+
+## Measured: `stream: true` does not stream incrementally
+
+The profile carries `streaming: true` and the request sets Kokoro's `stream`
+flag, but the audio does **not** arrive progressively. Measured on this machine
+for a ~13 s utterance, recording the arrival time of every body chunk:
+
+| Format               | First audio | Behaviour             |
+| -------------------- | ----------- | --------------------- |
+| pcm, `stream: true`  | 4253 ms     | whole body at the end |
+| pcm, `stream: false` | 5576 ms     | whole body at the end |
+| wav, `stream: true`  | 3992 ms     | whole body at the end |
+| mp3, `stream: true`  | 4074 ms     | partially chunked     |
+
+Response _headers_ arrive in 3–40 ms, which is easy to mistake for low latency:
+`curl`'s `time_starttransfer` reports that, not the first audio byte. Judging
+this by TTFB alone is how the flag came to look like it worked.
+
+**Fase 7 must therefore chunk by sentence**, issuing one request per sentence
+and playing each as it returns. Measured on the same utterance: the first
+sentence is ready in **1647 ms** instead of 4253 ms, and each sentence yields
+~3.2 s of audio in ~1.7 s (≈1.9× realtime), so playing sentence _N_ comfortably
+covers synthesizing _N+1_ and the voice stays continuous.
+
+Do not build the pipeline assuming the transport streams.
+
+## Consequences
+
+- ADR 0003’s “ElevenLabs exception” is superseded: voice text no longer leaves
+  the machine under the default configuration.
+- Fase 7 / Prompt 8 become “wire Kokoro + system/mock fallback into the audio
+  pipeline,” not “add a cloud TTS vendor.”
+- Keychain storage for a TTS API key is unnecessary for the default path.
+- Operators must run a local Kokoro (or compatible) service for spoken replies;
+  `system` / `mock` cover fallback and tests.
+- `@jarvis/tts` is a standalone package today: the provider is implemented and
+  verified against the real service, but nothing imports it. The core has no
+  TTS dependency and no `/v1/tts/*` route until Fase 7.
+- Package tests run against a fake loopback server so CI never depends on
+  Kokoro. That means the real request contract is only exercised by hand — check
+  it against a live service after changing the request shape.

@@ -5,3 +5,5 @@ export * from './tool.js';
 export * from './audit.js';
 export * from './event.js';
 export * from './model.js';
+export * from './tts.js';
+export * from './agent.js';

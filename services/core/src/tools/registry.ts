@@ -72,6 +72,11 @@ export async function invokeTool(options: {
   sessionId: string;
   store: CoreStore;
   permissions?: PermissionEngine;
+  /**
+   * Per-agent allowlist. Hiding a tool from modelToolDefinitions is not enough —
+   * the model can still name it. When set, tools outside this set are denied.
+   */
+  allowedTools?: readonly string[];
   /** Fired as events are produced (needed so chat can stream permission.requested). */
   onEvent?: (event: JarvisEvent) => void;
 }): Promise<ToolInvokeResult> {
@@ -94,6 +99,26 @@ export async function invokeTool(options: {
   push({ type: 'tool.called', call });
 
   const started = Date.now();
+
+  if (options.allowedTools !== undefined && !options.allowedTools.includes(toolName)) {
+    const result = ToolResultSchema.parse({
+      toolCallId: call.id,
+      status: 'denied',
+      error: `Tool "${toolName}" is not allowed for this agent`,
+      durationMs: Date.now() - started,
+      truncated: false,
+    });
+    push({ type: 'tool.completed', result });
+    const audit = store.appendAudit({
+      sessionId,
+      actor: 'system',
+      category: 'security',
+      summary: `Allowlist denied ${toolName}`,
+      data: { toolCallId: call.id, allowedTools: options.allowedTools },
+    });
+    push({ type: 'audit.logged', entry: audit });
+    return { call, result, events };
+  }
 
   if (!tool) {
     const result = ToolResultSchema.parse({

@@ -3,8 +3,10 @@ import type { ModelProvider } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
 import type { Project } from '@jarvis/contracts';
 import type { CoreStore } from '../store.js';
-import { invokeTool } from '../tools/registry.js';
-import { buildProjectContext, jarvisPrompt } from './system-prompt.js';
+import { getAgentDefinition } from '../harness/registry.js';
+import { loadAgentPrompt } from '../agents/load.js';
+import { invokeTool, listToolDeclarations } from '../tools/registry.js';
+import { buildProjectContext } from './system-prompt.js';
 import { modelToolDefinitions } from './tool-schemas.js';
 
 export type StreamChatEvent =
@@ -40,6 +42,10 @@ export interface RunChatOptions {
   signal: AbortSignal;
   maxToolRounds?: number;
   permissions?: PermissionEngine;
+  /** When set, only these tools are advertised and enforced in invokeTool. */
+  allowedTools?: readonly string[];
+  /** Agent whose system prompt to load (default jarvis). */
+  agentId?: string;
 }
 
 function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent, JarvisEvent> {
@@ -59,8 +65,13 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
  */
 export async function* runChat(options: RunChatOptions): AsyncIterable<StreamChatEvent> {
   const maxRounds = options.maxToolRounds ?? 4;
-  const tools = modelToolDefinitions();
-  const prompt = jarvisPrompt();
+  const agentId = options.agentId ?? 'jarvis';
+  const agent = getAgentDefinition(agentId);
+  const allowedTools = options.allowedTools ?? agent.allowedTools;
+  const allowedSet = new Set(allowedTools);
+  const declarations = listToolDeclarations().filter((d) => allowedSet.has(d.name));
+  const tools = modelToolDefinitions(declarations);
+  const prompt = loadAgentPrompt(agentId);
   const messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
     {
@@ -153,6 +164,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         project: options.project,
         sessionId: options.sessionId,
         store: options.store,
+        allowedTools,
         ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
         onEvent: (ev) => {
           if (isStreamableJarvisEvent(ev)) {

@@ -8,6 +8,7 @@ import {
 import { isSandboxError } from '@jarvis/project-sandbox';
 import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
+import { listAgentDefinitions, runTask } from './harness/index.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
 import { createCoreStore, type CoreStore } from './store.js';
@@ -304,6 +305,81 @@ async function handleRequest(
         const message = err instanceof Error ? err.message : 'resolve_failed';
         sendJson(res, 400, { error: 'resolve_failed', message });
       }
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/agents') {
+      sendJson(res, 200, {
+        agents: listAgentDefinitions().map((a) => ({
+          id: a.id,
+          purpose: a.purpose,
+          allowedTools: a.allowedTools,
+          maxSteps: a.maxSteps,
+        })),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/tasks') {
+      if (!store.project || !store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = (await readJsonBody(req)) as { goal?: unknown };
+      if (typeof body.goal !== 'string' || body.goal.trim() === '') {
+        sendJson(res, 400, { error: 'goal_required' });
+        return;
+      }
+
+      const controller = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+
+      res.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+
+      const goal = body.goal.trim();
+      const sessionIdForTurn = store.session.id;
+      let assistantText = '';
+      try {
+        for await (const event of runTask({
+          goal,
+          project: store.project,
+          sessionId: store.session.id,
+          store,
+          provider: model.provider,
+          profile: model.profile,
+          signal: controller.signal,
+          permissions,
+        })) {
+          if (event.type === 'text.delta') assistantText += event.text;
+          if (controller.signal.aborted || res.writableEnded) break;
+          res.write(`${JSON.stringify(event)}\n`);
+        }
+      } catch (err: unknown) {
+        if (!res.writableEnded) {
+          const message = err instanceof Error ? err.message : 'task_failed';
+          res.write(`${JSON.stringify({ type: 'error', code: 'task_failed', message })}\n`);
+          res.write(`${JSON.stringify({ type: 'done', finishReason: 'error' })}\n`);
+        }
+      } finally {
+        if (controller.signal.aborted) {
+          store.appendAudit({
+            sessionId: sessionIdForTurn,
+            actor: 'user',
+            category: 'model',
+            summary: 'Task cancelled by user',
+            data: { partialChars: assistantText.length },
+          });
+        } else if (assistantText.trim() !== '') {
+          store.appendChatTurn(`[task] ${goal}`, assistantText);
+        }
+      }
+      if (!res.writableEnded) res.end();
       return;
     }
 

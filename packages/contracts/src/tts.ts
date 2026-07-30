@@ -1,0 +1,57 @@
+import { z } from 'zod';
+
+/**
+ * Text-to-speech providers. `kokoro` is a local HTTP service (the default),
+ * `system` is the macOS voice used as a fallback, `mock` is for tests.
+ * No provider sends text off the machine — see ADR 0006.
+ */
+export const TtsProviderIdSchema = z.enum(['kokoro', 'system', 'mock']);
+
+/** Raw 16-bit PCM is what the audio pipeline wants; wav is useful for debugging. */
+export const TtsAudioFormatSchema = z.enum(['pcm', 'wav', 'mp3']);
+
+export const TtsProfileSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  provider: TtsProviderIdSchema,
+  /** Base URL of the local TTS service. Must stay loopback (see ADR 0006). */
+  baseUrl: z.string().min(1).default('http://127.0.0.1:8880'),
+  endpoint: z.string().startsWith('/').default('/v1/audio/speech'),
+  model: z.string().min(1).default('kokoro'),
+  /**
+   * Voice id, or a weighted combination using Kokoro's syntax,
+   * e.g. `bm_fable(1)+bm_lewis(1)`.
+   */
+  voice: z.string().min(1).default('bm_fable(1)+bm_lewis(1)'),
+  speed: z.number().min(0.25).max(4).default(1.3),
+  responseFormat: TtsAudioFormatSchema.default('pcm'),
+  sampleRate: z.number().int().positive().default(24_000),
+  channels: z.union([z.literal(1), z.literal(2)]).default(1),
+  /** Only int16 is produced today; declared so the player never has to guess. */
+  sampleFormat: z.literal('int16').default('int16'),
+  streaming: z.boolean().default(true),
+  timeoutMs: z.number().int().positive().default(60_000),
+});
+
+export const TtsHealthSchema = z.object({
+  ok: z.boolean(),
+  provider: TtsProviderIdSchema,
+  voice: z.string().optional(),
+  latencyMs: z.number().nonnegative().optional(),
+  error: z.string().optional(),
+  checkedAt: z.iso.datetime(),
+});
+
+export const TtsSpeakRequestSchema = z.object({
+  /** The final text Jarvis should say. Never prompts, tool output, or reasoning. */
+  text: z.string().min(1).max(5_000),
+  /** Overrides the profile voice for this utterance only. */
+  voice: z.string().min(1).optional(),
+  speed: z.number().min(0.25).max(4).optional(),
+});
+
+export type TtsProviderId = z.infer<typeof TtsProviderIdSchema>;
+export type TtsAudioFormat = z.infer<typeof TtsAudioFormatSchema>;
+export type TtsProfile = z.infer<typeof TtsProfileSchema>;
+export type TtsHealth = z.infer<typeof TtsHealthSchema>;
+export type TtsSpeakRequest = z.infer<typeof TtsSpeakRequestSchema>;

@@ -50,16 +50,7 @@ that produced it.
 
 ## Next
 
-Prompt 4 (Fase 3) — agent harness, planner, coding/architecture/docs agents.
+Prompt 5 (Fase 4) — Obsidian brain discovery and indexing.
 
-Two things to carry into it:
-
-- **Per-agent tool allowlists must be enforced, not just hidden.** The model is
-  currently offered every registered tool. Filtering `modelToolDefinitions()`
-  per agent is not sufficient on its own: `invokeTool` has to check the active
-  agent's allowlist the same way it checks the permission level, because a model
-  can name a tool that was never advertised to it.
-- **Tool output volume is the real latency lever.** `list_files` at the current
-  defaults returns ~2.2k tokens on this repo, and an over-eager listing followed
-  by the model narrating it back can stretch a trivial turn past a minute.
-  Latency scales with prompt size, not model size — see the benchmark.
+Harness notes (Prompt 4 done): see [harness-fase3.md](harness-fase3.md).
+TTS is local Kokoro by default — [ADR 0006](../adr/0006-kokoro-local-tts.md).

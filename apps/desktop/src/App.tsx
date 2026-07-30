@@ -15,7 +15,7 @@ interface ModelHealthState {
 
 interface ActivityItem {
   id: string;
-  kind: 'tool' | 'summary' | 'error';
+  kind: 'tool' | 'summary' | 'error' | 'plan' | 'step' | 'verify';
   title: string;
   detail?: string;
   status?: string;
@@ -38,6 +38,22 @@ type StreamEvent =
     }
   | { type: 'permission.requested'; request: PermissionRequest }
   | { type: 'permission.resolved'; request: PermissionRequest }
+  | {
+      type: 'plan.created';
+      plan: {
+        goal: string;
+        selectedAgent: string;
+        risk: string;
+        steps: Array<{ id: string; title: string }>;
+        successCriteria: string[];
+      };
+    }
+  | { type: 'plan.step.started'; stepId: string; title: string }
+  | { type: 'plan.step.completed'; stepId: string; title: string; ok: boolean }
+  | {
+      type: 'verification.completed';
+      result: { outcome: 'passed' | 'failed' | 'unverified'; summary: string };
+    }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; finishReason: string }
   | { type: 'model.usage'; latencyMs?: number; totalTokens?: number }
@@ -160,15 +176,7 @@ export function App(): React.JSX.Element {
     await selectProjectPath(pathFallback.trim());
   }, [pathFallback, selectProjectPath]);
 
-  const onAsk = useCallback(async () => {
-    if (!project) {
-      setError('Select a project first');
-      return;
-    }
-    if (question.trim() === '') {
-      setError('Enter a question');
-      return;
-    }
+  const runNdjsonStream = useCallback(async (url: string, body: Record<string, string>) => {
     setBusy(true);
     setError(null);
     setAnswer('');
@@ -178,15 +186,15 @@ export function App(): React.JSX.Element {
     const controller = new AbortController();
     chatAbort.current = controller;
     try {
-      const res = await fetch(`${CORE_BASE}/v1/chat`, {
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message: question }),
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error ?? `Chat failed (${res.status})`);
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(errBody.error ?? `Request failed (${res.status})`);
         return;
       }
 
@@ -222,6 +230,49 @@ export function App(): React.JSX.Element {
             text += event.text;
             setAnswer(text);
             setStatus('');
+          } else if (event.type === 'plan.created') {
+            nextActivity.push({
+              id: 'plan-' + event.plan.selectedAgent,
+              kind: 'plan',
+              title: `Plan → ${event.plan.selectedAgent} (${event.plan.risk})`,
+              detail: event.plan.steps.map((s) => s.title).join(' → '),
+              status: 'planned',
+            });
+            setActivity([...nextActivity]);
+            setStatus(`Plan ready (${event.plan.selectedAgent})`);
+          } else if (event.type === 'plan.step.started') {
+            nextActivity.push({
+              id: event.stepId + '-start',
+              kind: 'step',
+              title: event.title,
+              status: 'running',
+            });
+            setActivity([...nextActivity]);
+            setStatus(event.title);
+          } else if (event.type === 'plan.step.completed') {
+            nextActivity.push({
+              id: event.stepId + '-done',
+              kind: 'step',
+              title: event.title,
+              status: event.ok ? 'ok' : 'error',
+            });
+            setActivity([...nextActivity]);
+          } else if (event.type === 'verification.completed') {
+            // `unverified` gets its own label and colour: showing it as success
+            // would be the false certainty the verifier exists to prevent.
+            const titles = {
+              passed: 'Verified',
+              unverified: 'Not verified',
+              failed: 'Verification failed',
+            } as const;
+            nextActivity.push({
+              id: 'verify',
+              kind: 'verify',
+              title: titles[event.result.outcome],
+              detail: event.result.summary,
+              status: event.result.outcome === 'passed' ? 'ok' : event.result.outcome,
+            });
+            setActivity([...nextActivity]);
           } else if (event.type === 'tool.called') {
             setStatus(`Running ${event.call.toolName}…`);
             nextActivity.push({
@@ -255,7 +306,6 @@ export function App(): React.JSX.Element {
         }
       }
     } catch (err: unknown) {
-      // An abort is the user's own doing, not a failure to report.
       if (err instanceof Error && err.name === 'AbortError') {
         setStatus('');
       } else {
@@ -266,7 +316,31 @@ export function App(): React.JSX.Element {
       setBusy(false);
       setStatus('');
     }
-  }, [project, question]);
+  }, []);
+
+  const onAsk = useCallback(async () => {
+    if (!project) {
+      setError('Select a project first');
+      return;
+    }
+    if (question.trim() === '') {
+      setError('Enter a question');
+      return;
+    }
+    await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message: question });
+  }, [project, question, runNdjsonStream]);
+
+  const onRunTask = useCallback(async () => {
+    if (!project) {
+      setError('Select a project first');
+      return;
+    }
+    if (question.trim() === '') {
+      setError('Enter a task goal');
+      return;
+    }
+    await runNdjsonStream(`${CORE_BASE}/v1/tasks`, { goal: question });
+  }, [project, question, runNdjsonStream]);
 
   const onCancel = useCallback(() => {
     chatAbort.current?.abort();
@@ -321,7 +395,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 2 — permissions + controlled writes</p>
+          <p className="phase">Fase 3 — agent harness</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -433,6 +507,15 @@ export function App(): React.JSX.Element {
             >
               Ask
             </button>
+            <button
+              type="button"
+              disabled={busy || !project}
+              onClick={() => {
+                void onRunTask();
+              }}
+            >
+              Run task
+            </button>
             {busy && (
               <button type="button" className="danger" onClick={onCancel}>
                 Cancel
@@ -509,10 +592,10 @@ export function App(): React.JSX.Element {
           </section>
         )}
 
-        <section className="panel" aria-label="Tool activity">
-          <h2 className="panel-title">Tool activity</h2>
+        <section className="panel" aria-label="Activity">
+          <h2 className="panel-title">Activity</h2>
           {activity.length === 0 ? (
-            <p className="muted">No tool calls yet</p>
+            <p className="muted">No activity yet</p>
           ) : (
             <ul className="activity">
               {activity.map((item) => (

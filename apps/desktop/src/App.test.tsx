@@ -8,8 +8,9 @@ describe('App', () => {
     expect(html).toContain('J.A.R.V.I.S');
     expect(html).toContain('jarvis-visual');
     expect(html).toContain('Select project');
-    expect(html).toContain('Tool activity');
+    expect(html).toContain('Activity');
+    expect(html).toContain('Run task');
     expect(html).toContain('Ask Jarvis');
-    expect(html).toContain('Fase 2');
+    expect(html).toContain('Fase 3');
   });
 });
