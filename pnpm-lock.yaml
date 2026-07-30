@@ -80,6 +80,25 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@24.13.3)(supports-color@7.2.0)
 
+  packages/model-gateway:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      zod:
+        specifier: ^4.0.0
+        version: 4.4.3
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      typescript:
+        specifier: ^5.5.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.0
+        version: 3.2.7(@types/node@24.13.3)(supports-color@7.2.0)
+
   packages/project-sandbox:
     devDependencies:
       '@types/node':
@@ -97,6 +116,9 @@ importers:
       '@jarvis/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@jarvis/model-gateway':
+        specifier: workspace:*
+        version: link:../../packages/model-gateway
       '@jarvis/project-sandbox':
         specifier: workspace:*
         version: link:../../packages/project-sandbox

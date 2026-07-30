@@ -96,6 +96,7 @@ fi
 echo "[init_jarvis] building workspace packages…"
 pnpm --filter @jarvis/contracts build
 pnpm --filter @jarvis/project-sandbox build
+pnpm --filter @jarvis/model-gateway build
 pnpm --filter @jarvis/core build
 
 if curl -sf "$CORE_URL" >/dev/null 2>&1; then

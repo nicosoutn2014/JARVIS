@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startCoreServer, type CoreServer } from './server.js';
 import { createCoreStore } from './store.js';
+import { createModelRuntime } from './chat/runtime.js';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 let core: CoreServer | undefined;
 const leftovers: string[] = [];
@@ -51,7 +52,11 @@ describe('core server', () => {
 
   it('selects a project and serves inspect + tools', async () => {
     const dir = await makeProjectDir();
-    core = await startCoreServer({ port: 0, store: createCoreStore() });
+    core = await startCoreServer({
+      port: 0,
+      store: createCoreStore(),
+      model: createModelRuntime({ providerId: 'mock', profileId: 'mock' }),
+    });
     const base = `http://127.0.0.1:${core.port}`;
 
     const missing = await fetch(`${base}/v1/project`);
@@ -80,15 +85,15 @@ describe('core server', () => {
     const invokeBody = (await invoke.json()) as { result: { status: string } };
     expect(invokeBody.result.status).toBe('ok');
 
-    const inspect = await fetch(`${base}/v1/inspect`, {
+    const chat = await fetch(`${base}/v1/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ question: 'Hello' }),
+      body: JSON.stringify({ message: 'What is this project?' }),
     });
-    expect(inspect.status).toBe(200);
-    const inspectBody = (await inspect.json()) as { summary: string; events: unknown[] };
-    expect(inspectBody.summary).toContain('Sandbox inspect');
-    expect(inspectBody.events.length).toBeGreaterThan(0);
+    expect(chat.status).toBe(200);
+    const ndjson = await chat.text();
+    expect(ndjson).toContain('tool.called');
+    expect(ndjson).toContain('"type":"done"');
 
     const audit = await fetch(`${base}/v1/audit`);
     expect(audit.status).toBe(200);

@@ -5,9 +5,8 @@ as a sandbox, tiered permissions, local LLMs via Ollama, local STT, and an
 Obsidian-brain 3D graph. See [the master plan](docs/jarvis-local-first-plan-v2.md)
 and [docs/architecture/overview.md](docs/architecture/overview.md).
 
-**Status: Fase 1 (Prompt 1)** — active project selection, read-only sandbox
-tools (`list_files` / `read_file` / `search_text`), audit logging. Ollama /
-streaming chat is Prompt 2 (not done yet).
+**Status: Fase 1 (Prompts 1–2)** — active project sandbox, read-only tools,
+Ollama chat streaming (`qwen3:8b`). Next: Fase 2 permission engine.
 
 ## Requirements
 
@@ -62,6 +61,7 @@ apps/desktop              Tauri 2 + React shell
 services/core             Node sidecar: harness API (loopback only)
 packages/contracts        Zod schemas shared by every boundary
 packages/project-sandbox  Path canonicalize + containment
+packages/model-gateway    Ollama + mock ModelProvider
 docs/adr                  Architecture decision records
 docs/security             Threat model + sandbox guarantees
 docs/prompts              Phase prompts for AI-assisted development

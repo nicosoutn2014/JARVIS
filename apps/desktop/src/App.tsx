@@ -8,6 +8,11 @@ interface HealthState {
   version?: string;
 }
 
+interface ModelHealthState {
+  status: 'unknown' | 'ok' | 'down';
+  detail?: string;
+}
+
 interface ActivityItem {
   id: string;
   kind: 'tool' | 'summary' | 'error';
@@ -16,6 +21,25 @@ interface ActivityItem {
   status?: string;
   durationMs?: number;
 }
+
+type StreamEvent =
+  | { type: 'status'; message: string }
+  | { type: 'text.delta'; text: string }
+  | { type: 'tool.called'; call: { id: string; toolName: string; input: unknown } }
+  | {
+      type: 'tool.completed';
+      result: {
+        toolCallId: string;
+        status: string;
+        output?: unknown;
+        error?: string;
+        durationMs: number;
+      };
+    }
+  | { type: 'error'; code: string; message: string }
+  | { type: 'done'; finishReason: string }
+  | { type: 'model.usage'; latencyMs?: number; totalTokens?: number }
+  | JarvisEvent;
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -39,41 +63,14 @@ async function pickDirectory(): Promise<string | null> {
   return typed.trim();
 }
 
-function eventsToActivity(events: JarvisEvent[]): ActivityItem[] {
-  const items: ActivityItem[] = [];
-  for (const event of events) {
-    if (event.type === 'tool.called') {
-      items.push({
-        id: event.call.id + '-call',
-        kind: 'tool',
-        title: event.call.toolName,
-        detail: JSON.stringify(event.call.input),
-        status: 'running',
-      });
-    } else if (event.type === 'tool.completed') {
-      const out =
-        event.result.status === 'ok'
-          ? JSON.stringify(event.result.output).slice(0, 240)
-          : (event.result.error ?? event.result.status);
-      items.push({
-        id: event.result.toolCallId + '-done',
-        kind: 'tool',
-        title: 'result',
-        detail: out,
-        status: event.result.status,
-        durationMs: event.result.durationMs,
-      });
-    }
-  }
-  return items;
-}
-
 export function App(): React.JSX.Element {
   const [health, setHealth] = useState<HealthState>({ status: 'unknown' });
+  const [modelHealth, setModelHealth] = useState<ModelHealthState>({ status: 'unknown' });
   const [project, setProject] = useState<Project | null>(null);
   const [pathFallback, setPathFallback] = useState('');
   const [question, setQuestion] = useState('');
-  const [summary, setSummary] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [status, setStatus] = useState('');
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +85,27 @@ export function App(): React.JSX.Element {
       );
     } catch {
       setHealth({ status: 'unreachable' });
+    }
+
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/model/health`);
+      const body = (await res.json()) as {
+        health?: { ok: boolean; model?: string; error?: string };
+      };
+      if (body.health?.ok) {
+        setModelHealth(
+          body.health.model
+            ? { status: 'ok', detail: body.health.model }
+            : { status: 'ok' },
+        );
+      } else {
+        setModelHealth({
+          status: 'down',
+          detail: body.health?.error ?? 'Model unavailable',
+        });
+      }
+    } catch {
+      setModelHealth({ status: 'down', detail: 'Model health unreachable' });
     }
   }, []);
 
@@ -110,7 +128,7 @@ export function App(): React.JSX.Element {
         return;
       }
       setProject(body.project);
-      setSummary('');
+      setAnswer('');
       setActivity([]);
     } catch {
       setError('Core unreachable — run `pnpm dev:core`');
@@ -134,34 +152,95 @@ export function App(): React.JSX.Element {
     await selectProjectPath(pathFallback.trim());
   }, [pathFallback, selectProjectPath]);
 
-  const onInspect = useCallback(async () => {
+  const onAsk = useCallback(async () => {
     if (!project) {
       setError('Select a project first');
       return;
     }
+    if (question.trim() === '') {
+      setError('Enter a question');
+      return;
+    }
     setBusy(true);
     setError(null);
+    setAnswer('');
+    setStatus('');
+    setActivity([]);
     try {
-      const res = await fetch(`${CORE_BASE}/v1/inspect`, {
+      const res = await fetch(`${CORE_BASE}/v1/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ message: question }),
       });
-      const body = (await res.json()) as {
-        summary?: string;
-        events?: JarvisEvent[];
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(body.error ?? 'Inspect failed');
+      if (!res.ok || !res.body) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(body.error ?? `Chat failed (${res.status})`);
         return;
       }
-      setSummary(body.summary ?? '');
-      setActivity(eventsToActivity(body.events ?? []));
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let text = '';
+      const nextActivity: ActivityItem[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed === '') continue;
+          let event: StreamEvent;
+          try {
+            event = JSON.parse(trimmed) as StreamEvent;
+          } catch {
+            continue;
+          }
+          if (event.type === 'status') {
+            setStatus(event.message);
+          } else if (event.type === 'text.delta') {
+            text += event.text;
+            setAnswer(text);
+            setStatus('');
+          } else if (event.type === 'tool.called') {
+            setStatus(`Running ${event.call.toolName}…`);
+            nextActivity.push({
+              id: event.call.id + '-call',
+              kind: 'tool',
+              title: event.call.toolName,
+              detail: JSON.stringify(event.call.input),
+              status: 'running',
+            });
+            setActivity([...nextActivity]);
+          } else if (event.type === 'tool.completed') {
+            const out =
+              event.result.status === 'ok'
+                ? JSON.stringify(event.result.output).slice(0, 240)
+                : (event.result.error ?? event.result.status);
+            nextActivity.push({
+              id: event.result.toolCallId + '-done',
+              kind: 'tool',
+              title: 'result',
+              detail: out,
+              status: event.result.status,
+              durationMs: event.result.durationMs,
+            });
+            setActivity([...nextActivity]);
+          } else if (event.type === 'error') {
+            setError(event.message);
+          } else if (event.type === 'done') {
+            setStatus('');
+          }
+        }
+      }
     } catch {
       setError('Core unreachable — run `pnpm dev:core`');
     } finally {
       setBusy(false);
+      setStatus('');
     }
   }, [project, question]);
 
@@ -170,7 +249,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 1 — project sandbox (read-only)</p>
+          <p className="phase">Fase 1 — local chat + read-only sandbox</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -188,6 +267,11 @@ export function App(): React.JSX.Element {
             {health.status === 'checking' && 'Checking core…'}
             {health.status === 'ok' && `Core online (v${health.version ?? '?'})`}
             {health.status === 'unreachable' && 'Core unreachable — run `pnpm dev:core`'}
+          </p>
+          <p className="health" data-status={modelHealth.status === 'ok' ? 'ok' : modelHealth.status === 'down' ? 'unreachable' : 'unknown'}>
+            {modelHealth.status === 'unknown' && 'Model status unknown'}
+            {modelHealth.status === 'ok' && `Model ready (${modelHealth.detail ?? 'local'})`}
+            {modelHealth.status === 'down' && `Model down — ${modelHealth.detail ?? 'check Ollama'}`}
           </p>
         </section>
 
@@ -234,34 +318,36 @@ export function App(): React.JSX.Element {
           )}
         </section>
 
-        <section className="panel" aria-label="Sandbox inspect">
+        <section className="panel" aria-label="Chat">
           <label className="label" htmlFor="question">
-            Ask about the project (sandbox inspect — no model yet)
+            Ask Jarvis about the project
           </label>
           <div className="row">
             <input
               id="question"
               className="question-input"
               type="text"
-              placeholder="e.g. package.json or ¿Qué hace este proyecto?"
+              placeholder="¿Qué hace este proyecto?"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               disabled={busy || !project}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void onInspect();
+                if (e.key === 'Enter') void onAsk();
               }}
             />
             <button
               type="button"
               disabled={busy || !project}
               onClick={() => {
-                void onInspect();
+                void onAsk();
               }}
             >
-              Inspect
+              Ask
             </button>
           </div>
-          {summary && <pre className="summary">{summary}</pre>}
+          {(answer || busy || status) && (
+            <pre className="summary">{answer || status || (busy ? 'Thinking…' : '')}</pre>
+          )}
         </section>
 
         <section className="panel" aria-label="Tool activity">

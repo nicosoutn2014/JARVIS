@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { isSandboxError } from '@jarvis/project-sandbox';
+import { runChat } from './chat/orchestrator.js';
+import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
 import { createCoreStore, type CoreStore } from './store.js';
@@ -13,12 +15,15 @@ export interface CoreServerOptions {
   host?: string;
   /** Injectable store for tests. */
   store?: CoreStore;
+  /** Injectable model runtime (defaults to Ollama / env overrides). */
+  model?: ModelRuntime;
 }
 
 export interface CoreServer {
   server: Server;
   port: number;
   store: CoreStore;
+  model: ModelRuntime;
   /** Stops accepting connections and waits for in-flight requests, with a hard deadline. */
   shutdown: (timeoutMs?: number) => Promise<void>;
 }
@@ -86,10 +91,11 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export async function startCoreServer(options: CoreServerOptions): Promise<CoreServer> {
   const host = options.host ?? '127.0.0.1';
   const store = options.store ?? createCoreStore();
+  const model = options.model ?? createModelRuntime();
   const startedAt = Date.now();
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, store, startedAt);
+    void handleRequest(req, res, store, model, startedAt);
   });
 
   const sockets = new Set<Socket>();
@@ -112,6 +118,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     server,
     port: address.port,
     store,
+    model,
     shutdown: async (timeoutMs = 5000) => {
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -132,6 +139,7 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   store: CoreStore,
+  model: ModelRuntime,
   startedAt: number,
 ): Promise<void> {
   applyCors(req, res);
@@ -151,6 +159,20 @@ async function handleRequest(
         status: 'ok',
         version: VERSION,
         uptimeMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/model/health') {
+      const health = await model.provider.health(model.profile);
+      sendJson(res, health.ok ? 200 : 503, {
+        health,
+        profile: model.profile,
+        profiles: model.profiles.map((p) => ({
+          id: p.id,
+          displayName: p.displayName,
+          provider: p.provider,
+        })),
       });
       return;
     }
@@ -206,15 +228,19 @@ async function handleRequest(
         sendJson(res, 400, { error: 'toolName_required' });
         return;
       }
-      if (body.sessionId !== undefined && body.sessionId !== store.session.id) {
+      if (
+        typeof body.sessionId === 'string' &&
+        body.sessionId !== store.session.id
+      ) {
         sendJson(res, 400, { error: 'invalid_session' });
         return;
       }
+      const sessionId = store.session.id;
       const result = await invokeTool({
         toolName: body.toolName,
         input: body.input ?? {},
         project: store.project,
-        sessionId: store.session.id,
+        sessionId,
         store,
       });
       sendJson(res, 200, {
@@ -222,6 +248,52 @@ async function handleRequest(
         result: result.result,
         events: result.events,
       });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/chat') {
+      if (!store.project || !store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = (await readJsonBody(req)) as { message?: unknown };
+      if (typeof body.message !== 'string' || body.message.trim() === '') {
+        sendJson(res, 400, { error: 'message_required' });
+        return;
+      }
+
+      const controller = new AbortController();
+      req.on('close', () => controller.abort());
+
+      res.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+
+      try {
+        for await (const event of runChat({
+          project: store.project,
+          sessionId: store.session.id,
+          store,
+          provider: model.provider,
+          profile: model.profile,
+          userMessage: body.message.trim(),
+          signal: controller.signal,
+        })) {
+          if (controller.signal.aborted || res.writableEnded) break;
+          res.write(`${JSON.stringify(event)}\n`);
+        }
+      } catch (err: unknown) {
+        if (!res.writableEnded) {
+          const message = err instanceof Error ? err.message : 'chat_failed';
+          res.write(
+            `${JSON.stringify({ type: 'error', code: 'chat_failed', message })}\n`,
+          );
+          res.write(`${JSON.stringify({ type: 'done', finishReason: 'error' })}\n`);
+        }
+      }
+      if (!res.writableEnded) res.end();
       return;
     }
 
@@ -261,6 +333,10 @@ async function handleRequest(
       return;
     }
     console.error('[core] request error', err);
-    sendJson(res, 500, { error: 'internal' });
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'internal' });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 }
