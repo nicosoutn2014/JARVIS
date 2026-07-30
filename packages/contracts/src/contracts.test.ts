@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AuditEntrySchema,
+  JarvisEventSchema,
+  PermissionReceiptSchema,
+  PermissionRequestSchema,
+  ProjectSchema,
+  SessionSchema,
+  ToolCallSchema,
+  ToolResultSchema,
+} from './index.js';
+
+const uuid = '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f';
+const now = '2026-07-30T12:00:00.000Z';
+
+describe('ProjectSchema', () => {
+  const valid = {
+    id: uuid,
+    displayName: 'clicknchef-workspace',
+    rootPath: '/Users/nicolasmico/Laburo/clicknchef-workspace',
+    selectedAt: now,
+  };
+
+  it('accepts a canonical absolute project', () => {
+    expect(ProjectSchema.parse(valid)).toMatchObject(valid);
+  });
+
+  it('rejects relative root paths', () => {
+    expect(ProjectSchema.safeParse({ ...valid, rootPath: 'Laburo/x' }).success).toBe(false);
+  });
+
+  it('rejects traversal in root path', () => {
+    expect(ProjectSchema.safeParse({ ...valid, rootPath: '/a/../etc' }).success).toBe(false);
+  });
+
+  it('rejects absolute or traversing brain paths', () => {
+    expect(ProjectSchema.safeParse({ ...valid, brainPath: '/etc' }).success).toBe(false);
+    expect(ProjectSchema.safeParse({ ...valid, brainPath: '../vault' }).success).toBe(false);
+    expect(ProjectSchema.safeParse({ ...valid, brainPath: 'docs/brain' }).success).toBe(true);
+  });
+});
+
+describe('SessionSchema', () => {
+  it('accepts an active session', () => {
+    const session = { id: uuid, projectId: uuid, startedAt: now, status: 'active' };
+    expect(SessionSchema.parse(session).status).toBe('active');
+  });
+
+  it('rejects unknown status', () => {
+    const session = { id: uuid, projectId: uuid, startedAt: now, status: 'paused' };
+    expect(SessionSchema.safeParse(session).success).toBe(false);
+  });
+});
+
+describe('PermissionRequestSchema', () => {
+  const valid = {
+    id: uuid,
+    sessionId: uuid,
+    projectId: uuid,
+    actionSummary: 'Run pnpm test',
+    scope: ['exec:pnpm test'],
+    level: 1,
+    reversible: true,
+    expiresAt: 'session-end',
+    status: 'pending',
+    requestedAt: now,
+  };
+
+  it('accepts a valid request and defaults affected to []', () => {
+    expect(PermissionRequestSchema.parse(valid).affected).toEqual([]);
+  });
+
+  it('rejects an empty scope', () => {
+    expect(PermissionRequestSchema.safeParse({ ...valid, scope: [] }).success).toBe(false);
+  });
+
+  it('rejects out-of-range levels', () => {
+    expect(PermissionRequestSchema.safeParse({ ...valid, level: 5 }).success).toBe(false);
+  });
+});
+
+describe('PermissionReceiptSchema', () => {
+  it('only accepts user approval', () => {
+    const receipt = {
+      id: uuid,
+      requestId: uuid,
+      sessionId: uuid,
+      projectId: uuid,
+      scope: ['write:src/**'],
+      expiresAt: 'session-end',
+      approvedBy: 'user',
+      createdAt: now,
+    };
+    expect(PermissionReceiptSchema.parse(receipt).approvedBy).toBe('user');
+    expect(PermissionReceiptSchema.safeParse({ ...receipt, approvedBy: 'jarvis' }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('Tool schemas', () => {
+  it('accepts a tool call and result pair', () => {
+    const call = {
+      id: uuid,
+      sessionId: uuid,
+      toolName: 'read_file',
+      input: { path: 'a' },
+      requestedAt: now,
+    };
+    expect(ToolCallSchema.parse(call).toolName).toBe('read_file');
+
+    const result = { toolCallId: uuid, status: 'ok', output: 'x', durationMs: 12 };
+    expect(ToolResultSchema.parse(result).truncated).toBe(false);
+  });
+
+  it('rejects negative durations', () => {
+    const result = { toolCallId: uuid, status: 'ok', durationMs: -1 };
+    expect(ToolResultSchema.safeParse(result).success).toBe(false);
+  });
+});
+
+describe('AuditEntrySchema', () => {
+  it('accepts a redacted entry', () => {
+    const entry = {
+      id: uuid,
+      timestamp: now,
+      actor: 'system',
+      category: 'security',
+      summary: 'Blocked path traversal attempt',
+      redacted: true,
+    };
+    expect(AuditEntrySchema.parse(entry).redacted).toBe(true);
+  });
+});
+
+describe('JarvisEventSchema', () => {
+  it('discriminates event types', () => {
+    const event = {
+      type: 'audit.logged',
+      entry: {
+        id: uuid,
+        timestamp: now,
+        actor: 'system',
+        category: 'session',
+        summary: 'Session started',
+      },
+    };
+    const parsed = JarvisEventSchema.parse(event);
+    expect(parsed.type).toBe('audit.logged');
+  });
+
+  it('rejects unknown event types', () => {
+    expect(JarvisEventSchema.safeParse({ type: 'model.dreamed' }).success).toBe(false);
+  });
+});

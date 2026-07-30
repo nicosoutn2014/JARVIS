@@ -1,0 +1,120 @@
+/* Palette: docs/architecture/ui-design-notes.md */
+:root {
+  --bg: #0a1420;
+  --bg-deep: #060d16;
+  --ring: #35c6e8;
+  --ring-soft: #1b6f8c;
+  --ring-glow: #7ee7ff;
+  --text: #cfeefb;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+  color: var(--text);
+  background: radial-gradient(ellipse at center, var(--bg) 0%, var(--bg-deep) 100%);
+  min-height: 100vh;
+}
+
+/* Main content left; Jarvis visual fixed right, vertically centered. */
+.layout {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  min-height: 100vh;
+}
+
+.content {
+  padding: 3rem;
+}
+
+.content h1 {
+  font-weight: 300;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+}
+
+.phase {
+  color: var(--ring-soft);
+}
+
+.content button {
+  background: transparent;
+  border: 1px solid var(--ring-soft);
+  color: var(--text);
+  padding: 0.5rem 1.25rem;
+  border-radius: 4px;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.content button:hover {
+  border-color: var(--ring);
+  box-shadow: 0 0 12px rgb(53 198 232 / 25%);
+}
+
+.health[data-status='ok'] {
+  color: var(--ring-glow);
+}
+
+.health[data-status='unreachable'] {
+  color: #e8a035;
+}
+
+.jarvis-visual {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid var(--ring-soft);
+}
+
+.ring-outer {
+  width: 240px;
+  height: 240px;
+  border-style: dashed;
+  animation: spin 24s linear infinite;
+}
+
+.ring-mid {
+  width: 190px;
+  height: 190px;
+  border-color: var(--ring);
+  border-top-color: transparent;
+  box-shadow: 0 0 18px rgb(53 198 232 / 20%);
+  animation: spin 14s linear infinite reverse;
+}
+
+.ring-inner {
+  width: 140px;
+  height: 140px;
+  border-style: dotted;
+  animation: spin 30s linear infinite;
+}
+
+.wordmark {
+  font-size: 0.8rem;
+  letter-spacing: 0.35em;
+  color: var(--text);
+  text-shadow: 0 0 8px rgb(126 231 255 / 45%);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ring {
+    animation: none;
+  }
+}
