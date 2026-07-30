@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrainEdge, BrainIndexStats, BrainNode } from '@jarvis/contracts';
+import { brainIndexPathFor } from './index-location.js';
 import { BrainEdgeSchema, BrainIndexStatsSchema, BrainNodeSchema } from '@jarvis/contracts';
 
 export interface StoredNoteRow {
@@ -31,8 +32,8 @@ export interface StoredEdgeRow {
 }
 
 /**
- * SQLite-backed brain index. Lives under `.jarvis/` — never inside the vault
- * Markdown tree. FTS5 for full-text search; graph tables for neighbors/path.
+ * SQLite-backed brain index. Lives in Jarvis's data directory — never inside
+ * the vault Markdown tree. FTS5 for full-text search; graph tables for neighbors/path.
  */
 export class BrainStore {
   readonly db: DatabaseSync;
@@ -43,10 +44,13 @@ export class BrainStore {
     this.indexPath = indexPath;
   }
 
+  /**
+   * Opens the index for a project. The file lives in Jarvis's own data
+   * directory, not inside the project — see index-location.ts.
+   */
   static async open(projectRoot: string): Promise<BrainStore> {
-    const jarvisDir = path.join(projectRoot, '.jarvis');
-    await mkdir(jarvisDir, { recursive: true });
-    const indexPath = path.join(jarvisDir, 'brain-index.sqlite');
+    const indexPath = brainIndexPathFor(projectRoot);
+    await mkdir(path.dirname(indexPath), { recursive: true });
     const db = new DatabaseSync(indexPath);
     const store = new BrainStore(db, indexPath);
     store.migrate();
@@ -219,6 +223,44 @@ export class BrainStore {
       title: r.title,
       aliases: JSON.parse(r.aliasesJson) as string[],
     }));
+  }
+
+  /** Full graph snapshot for the 3D view (Prompt 6). Caps keep the payload bounded. */
+  listGraph(options: { maxNodes?: number; maxEdges?: number } = {}): {
+    nodes: BrainNode[];
+    edges: BrainEdge[];
+    truncated: boolean;
+  } {
+    const maxNodes = options.maxNodes ?? 2_000;
+    const maxEdges = options.maxEdges ?? 8_000;
+    const noteRows = this.db
+      .prepare('SELECT * FROM notes ORDER BY title COLLATE NOCASE LIMIT ?')
+      .all(maxNodes) as Array<Record<string, unknown>>;
+    const totalNotes = (this.db.prepare('SELECT COUNT(*) AS c FROM notes').get() as { c: number })
+      .c;
+    const nodes = noteRows.map((r) => this.rowToNode(r));
+    const idSet = new Set(nodes.map((n) => n.id));
+    const edgeRows = this.db
+      .prepare(
+        `SELECT * FROM edges
+         WHERE broken = 0 AND target_id IS NOT NULL
+         ORDER BY id
+         LIMIT ?`,
+      )
+      .all(maxEdges) as Array<Record<string, unknown>>;
+    const totalEdges = (
+      this.db
+        .prepare('SELECT COUNT(*) AS c FROM edges WHERE broken = 0 AND target_id IS NOT NULL')
+        .get() as { c: number }
+    ).c;
+    const edges = edgeRows
+      .map((r) => this.rowToEdge(r))
+      .filter((e) => e.target !== null && idSet.has(e.source) && idSet.has(e.target));
+    return {
+      nodes,
+      edges,
+      truncated: totalNotes > nodes.length || totalEdges > edgeRows.length,
+    };
   }
 
   getNode(idOrTitleOrPath: string): BrainNode | undefined {

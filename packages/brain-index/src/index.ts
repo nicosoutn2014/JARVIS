@@ -10,4 +10,5 @@ export { BrainStore } from './store.js';
 export type { StoredNoteRow, StoredEdgeRow } from './store.js';
 export { indexBrain, defaultIndexPath } from './index-brain.js';
 export type { IndexBrainOptions, IndexBrainResult } from './index-brain.js';
+export { jarvisDataDir, indexKeyForProject, brainIndexPathFor } from './index-location.js';
 export { toPosix, stripMd, ensureMd, basenameTitle } from './paths.js';

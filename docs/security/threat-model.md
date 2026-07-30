@@ -40,6 +40,25 @@ An agent or crafted input tries to read/write outside the active project via
 - Contracts already reject `..` and non-relative brain paths at parse time.
 - Adversarial tests cover traversal, symlink escape, absolute external paths,
   malformed/NUL paths, missing/binary/huge files.
+- The brain indexer never follows symlinks out of the vault: a directory or file
+  symlink pointing outside the project is skipped, so outside content reaches
+  neither the graph nor full-text search.
+
+**One deliberate write outside the project: the brain index.** It lives under
+Jarvis's own data directory rather than in the user's tree, because auto-mount
+would otherwise create a file inside a repository the user may have staged or
+mounted read-only. This does not weaken T1, and the reason is the distinction
+the sandbox is actually about:
+
+- The path is computed by the core from the **canonical project root**
+  (`brainIndexPathFor`). No model output, tool argument, or note content
+  contributes to it.
+- No tool can address it. The brain tools read rows from the opened index; there
+  is no tool that takes an index path, and `brain_query`'s `includeBody` reads
+  `body_text` from SQLite rather than from disk.
+- What the sandbox constrains is where _the model_ can reach. The core writing
+  its own derived cache to its own directory is not the model escaping — and
+  keeping the cache out of the project removes a write the user never asked for.
 
 ### T2 — Command injection / dangerous execution
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ProjectSchema, SessionSchema } from '@jarvis/contracts';
 import { canonicalizeRoot } from '@jarvis/project-sandbox';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { openAndIndexBrain } from '../brain/runtime.js';
 import { createCoreStore } from '../store.js';
 import { invokeTool } from '../tools/registry.js';
@@ -22,6 +22,21 @@ const fixtureSource = path.join(
 );
 
 const leftovers: string[] = [];
+const previousDataDir = process.env['JARVIS_DATA_DIR'];
+let dataDir: string;
+
+// The index now lives in Jarvis's own data directory, so tests must redirect it
+// or they would write into the developer's real Application Support folder.
+beforeAll(async () => {
+  dataDir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-data-'));
+  process.env['JARVIS_DATA_DIR'] = dataDir;
+});
+
+afterAll(async () => {
+  if (previousDataDir === undefined) delete process.env['JARVIS_DATA_DIR'];
+  else process.env['JARVIS_DATA_DIR'] = previousDataDir;
+  await rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
+});
 
 afterEach(async () => {
   await Promise.all(
@@ -30,7 +45,9 @@ afterEach(async () => {
 });
 
 /**
- * Indexing writes `{project}/.jarvis/brain-index.sqlite`, so the project root
+ * Indexing writes under Jarvis's data directory (`brainIndexPathFor`), so the
+ * project root stays free of derived SQLite files. Tests redirect via
+ * `JARVIS_DATA_DIR`.
  * must be a throwaway copy. Pointing it at the checked-in fixtures directory
  * would drop a binary index into the working tree and let a stale database from
  * a previous run change what this test observes.

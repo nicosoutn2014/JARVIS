@@ -1,4 +1,3 @@
-import path from 'node:path';
 import type { BrainIndexStats } from '@jarvis/contracts';
 import { canonicalizeRoot, resolveContainedDirectory } from '@jarvis/project-sandbox';
 import { parseMarkdownNote } from './parse.js';
@@ -6,6 +5,7 @@ import { resolveLinkTarget } from './resolve.js';
 import { BrainStore, type StoredEdgeRow, type StoredNoteRow } from './store.js';
 import { walkVaultMarkdown } from './walk.js';
 import { toPosix } from './paths.js';
+import { brainIndexPathFor } from './index-location.js';
 
 export interface IndexBrainOptions {
   projectRoot: string;
@@ -25,8 +25,8 @@ export interface IndexBrainResult {
 }
 
 /**
- * Incrementally index a vault into SQLite under `{project}/.jarvis/brain-index.sqlite`.
- * Never modifies Markdown files.
+ * Incrementally index a vault into SQLite under Jarvis's data directory
+ * (`brainIndexPathFor`). Never modifies Markdown files.
  */
 export async function indexBrain(options: IndexBrainOptions): Promise<IndexBrainResult> {
   const projectRoot = await canonicalizeRoot(options.projectRoot);
@@ -123,5 +123,5 @@ export async function indexBrain(options: IndexBrainOptions): Promise<IndexBrain
 }
 
 export function defaultIndexPath(projectRoot: string): string {
-  return path.join(projectRoot, '.jarvis', 'brain-index.sqlite');
+  return brainIndexPathFor(projectRoot);
 }

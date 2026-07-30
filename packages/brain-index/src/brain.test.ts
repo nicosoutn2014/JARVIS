@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { discoverBrainCandidates, pickAutoMountBrain } from './discover.js';
 import { indexBrain } from './index-brain.js';
 import { parseMarkdownNote } from './parse.js';
 import { resolveLinkTarget } from './resolve.js';
 import { BrainStore } from './store.js';
+import { brainIndexPathFor, indexKeyForProject } from './index-location.js';
 
 const vaultRoot = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -150,5 +151,41 @@ describe('pickAutoMountBrain', () => {
 
   it('returns nothing for a project with no brain', () => {
     expect(pickAutoMountBrain([])).toBeUndefined();
+  });
+});
+
+describe('index location', () => {
+  const previous = process.env['JARVIS_DATA_DIR'];
+  afterEach(() => {
+    if (previous === undefined) delete process.env['JARVIS_DATA_DIR'];
+    else process.env['JARVIS_DATA_DIR'] = previous;
+  });
+
+  // The index must not land inside the user's repository.
+  it('places the index outside the project', () => {
+    delete process.env['JARVIS_DATA_DIR'];
+    const projectRoot = '/Users/someone/code/my-project';
+    const indexPath = brainIndexPathFor(projectRoot);
+    expect(indexPath.startsWith(projectRoot)).toBe(false);
+    expect(indexPath.endsWith('.sqlite')).toBe(true);
+    expect(indexPath).toContain('brain-index');
+  });
+
+  it('honours JARVIS_DATA_DIR', () => {
+    process.env['JARVIS_DATA_DIR'] = '/tmp/jarvis-data-test';
+    expect(brainIndexPathFor('/x/y').startsWith('/tmp/jarvis-data-test')).toBe(true);
+  });
+
+  // Two projects sharing a folder name must not share an index.
+  it('keys distinct projects separately even with the same basename', () => {
+    const a = indexKeyForProject('/Users/a/work/notes');
+    const b = indexKeyForProject('/Users/b/other/notes');
+    expect(a).not.toBe(b);
+    expect(a.startsWith('notes-')).toBe(true);
+    expect(b.startsWith('notes-')).toBe(true);
+  });
+
+  it('is stable for the same project', () => {
+    expect(indexKeyForProject('/x/y/z')).toBe(indexKeyForProject('/x/y/z'));
   });
 });
