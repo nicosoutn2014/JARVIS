@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import type { AuditEntry, Project, Session } from '@jarvis/contracts';
+import type { AuditEntry, ChatMessage, Project, Session } from '@jarvis/contracts';
 import { AuditEntrySchema } from '@jarvis/contracts';
 
 const MAX_AUDIT_ENTRIES = 500;
+
+/**
+ * Working-memory bounds (master plan §8). History has to fit inside the
+ * model's context window alongside the system prompt, retrieved content and
+ * the reply, so it is capped by turns and by characters — oldest first.
+ */
+const MAX_HISTORY_TURNS = 12;
+const MAX_HISTORY_CHARS = 6_000;
 
 export interface CoreStore {
   project: Project | undefined;
@@ -10,6 +18,14 @@ export interface CoreStore {
   audit: AuditEntry[];
   setProject(project: Project, session: Session): void;
   clearProject(): void;
+  /**
+   * Conversation turns for the active session. Only user and assistant text is
+   * kept — tool calls and their results are evidence for one turn, not working
+   * memory, and re-feeding a stale file listing would waste the context window.
+   */
+  chatHistory(): ChatMessage[];
+  appendChatTurn(userMessage: string, assistantText: string): void;
+  clearChatHistory(): void;
   appendAudit(partial: {
     actor: AuditEntry['actor'];
     category: AuditEntry['category'];
@@ -23,12 +39,29 @@ export interface CoreStore {
 }
 
 export function createCoreStore(): CoreStore {
-  const state: { project: Project | undefined; session: Session | undefined; audit: AuditEntry[] } =
-    {
-      project: undefined,
-      session: undefined,
-      audit: [],
-    };
+  const state: {
+    project: Project | undefined;
+    session: Session | undefined;
+    audit: AuditEntry[];
+    history: ChatMessage[];
+  } = {
+    project: undefined,
+    session: undefined,
+    audit: [],
+    history: [],
+  };
+
+  function trimHistory(): void {
+    if (state.history.length > MAX_HISTORY_TURNS * 2) {
+      state.history.splice(0, state.history.length - MAX_HISTORY_TURNS * 2);
+    }
+    let chars = state.history.reduce((sum, m) => sum + m.content.length, 0);
+    // Drop whole turns (user + assistant) so the roles stay paired.
+    while (chars > MAX_HISTORY_CHARS && state.history.length > 2) {
+      const dropped = state.history.splice(0, 2);
+      chars -= dropped.reduce((sum, m) => sum + m.content.length, 0);
+    }
+  }
 
   return {
     get project() {
@@ -43,10 +76,28 @@ export function createCoreStore(): CoreStore {
     setProject(project, session) {
       state.project = project;
       state.session = session;
+      // A new session starts with no working memory — never carry another
+      // project's conversation across.
+      state.history = [];
     },
     clearProject() {
       state.project = undefined;
       state.session = undefined;
+      state.history = [];
+    },
+    chatHistory() {
+      return [...state.history];
+    },
+    appendChatTurn(userMessage, assistantText) {
+      // Skip the whole turn when there is no reply (cancelled or errored), so
+      // history never holds an unanswered user message.
+      if (assistantText.trim() === '') return;
+      state.history.push({ role: 'user', content: userMessage });
+      state.history.push({ role: 'assistant', content: assistantText });
+      trimHistory();
+    },
+    clearChatHistory() {
+      state.history = [];
     },
     appendAudit(partial) {
       const entry = AuditEntrySchema.parse({

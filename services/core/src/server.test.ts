@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startCoreServer, type CoreServer } from './server.js';
 import { createCoreStore } from './store.js';
 import { createModelRuntime } from './chat/runtime.js';
+import { getProfile } from '@jarvis/model-gateway';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,6 +129,73 @@ describe('core server', () => {
       body: JSON.stringify({ path: '/tmp/jarvis-missing-' + Date.now() }),
     });
     expect(res.status).toBe(400);
+  });
+
+  // Regression: /v1/chat used to start from scratch every time, so a spoken or
+  // typed follow-up ("¿y qué más?") reached the model with no referent.
+  it('carries conversation history into the next turn', async () => {
+    const dir = await makeProjectDir();
+    const seen: Array<Array<{ role: string; content: string }>> = [];
+    const profile = getProfile('mock');
+    // Capture what the provider is actually asked to complete.
+    const provider = {
+      id: 'capture',
+      health: () =>
+        Promise.resolve({
+          ok: true,
+          provider: 'capture',
+          model: 'capture',
+          checkedAt: new Date().toISOString(),
+        }),
+      // eslint-disable-next-line @typescript-eslint/require-await
+      async *chat(request: { messages: Array<{ role: string; content: string }> }) {
+        seen.push(request.messages.map((m) => ({ role: m.role, content: m.content })));
+        yield { type: 'text.delta' as const, text: 'respuesta' };
+        yield { type: 'done' as const, finishReason: 'stop' as const };
+      },
+    };
+
+    core = await startCoreServer({
+      port: 0,
+      model: { provider, profile, profiles: [profile] },
+    });
+    const base = `http://127.0.0.1:${core.port}`;
+    await fetch(`${base}/v1/project`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: dir }),
+    });
+
+    const ask = async (message: string): Promise<void> => {
+      const res = await fetch(`${base}/v1/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message }),
+      });
+      await res.text();
+    };
+
+    await ask('¿Qué hace este proyecto?');
+    await ask('¿Y qué más?');
+
+    // The second call must include the first exchange.
+    const second = seen[1] ?? [];
+    const contents = second.map((m) => m.content);
+    expect(contents).toContain('¿Qué hace este proyecto?');
+    expect(contents).toContain('respuesta');
+    expect(contents).toContain('¿Y qué más?');
+    // System prompts stay first so the untrusted-data rule is never displaced.
+    expect(second[0]?.role).toBe('system');
+
+    const history = (await (await fetch(`${base}/v1/chat/history`)).json()) as {
+      history: unknown[];
+    };
+    expect(history.history).toHaveLength(4);
+
+    const cleared = await fetch(`${base}/v1/chat/history`, { method: 'DELETE' });
+    expect(cleared.status).toBe(200);
+    const after = (await (await fetch(`${base}/v1/chat/history`)).json()) as { history: unknown[] };
+    expect(after.history).toHaveLength(0);
   });
 
   it('answers CORS preflight for loopback origins', async () => {

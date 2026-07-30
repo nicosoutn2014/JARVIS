@@ -277,6 +277,12 @@ export class OllamaProvider implements ModelProvider {
     } finally {
       clearTimeout(timer);
       options.signal.removeEventListener('abort', onAbort);
+      // Also abort when the consumer finalizes this generator early (a `break`
+      // in its for-await), which never resumes the read loop. Without this the
+      // HTTP request to Ollama would be left dangling and the model would keep
+      // generating for a request nobody is listening to. On the success path
+      // the body is already fully consumed, so this is a no-op.
+      controller.abort();
     }
   }
 }

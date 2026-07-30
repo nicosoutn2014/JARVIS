@@ -4,7 +4,7 @@ import type { PermissionEngine } from '@jarvis/permissions';
 import type { Project } from '@jarvis/contracts';
 import type { CoreStore } from '../store.js';
 import { invokeTool } from '../tools/registry.js';
-import { buildProjectContext, JARVIS_SYSTEM_PROMPT } from './system-prompt.js';
+import { buildProjectContext, jarvisPrompt } from './system-prompt.js';
 import { modelToolDefinitions } from './tool-schemas.js';
 
 export type StreamChatEvent =
@@ -60,8 +60,9 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
 export async function* runChat(options: RunChatOptions): AsyncIterable<StreamChatEvent> {
   const maxRounds = options.maxToolRounds ?? 4;
   const tools = modelToolDefinitions();
+  const prompt = jarvisPrompt();
   const messages: ChatMessage[] = [
-    { role: 'system', content: JARVIS_SYSTEM_PROMPT },
+    { role: 'system', content: prompt.body },
     {
       role: 'system',
       content: buildProjectContext(options.project.displayName, options.project.rootPath),
@@ -119,6 +120,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         summary: `Chat finished (${finishReason})`,
         data: {
           profileId: options.profile.id,
+          promptVersion: `${prompt.id}@${String(prompt.version)}`,
           round: round + 1,
           roundMs: Date.now() - roundStarted,
           totalMs: Date.now() - chatStarted,

@@ -53,7 +53,7 @@ function applyCors(req: IncomingMessage, res: ServerResponse): void {
   } else if (origin === undefined) {
     res.setHeader('access-control-allow-origin', '*');
   }
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('access-control-allow-headers', 'content-type');
 }
 
@@ -319,7 +319,13 @@ async function handleRequest(
       }
 
       const controller = new AbortController();
-      req.on('close', () => controller.abort());
+      // Must listen on the response, not the request: readJsonBody above
+      // consumed `req` to completion, so `req` has already emitted 'close' and
+      // a listener added here would never fire. `res` closes when the client
+      // disconnects, which is what cancellation actually looks like.
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
 
       res.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
@@ -327,6 +333,11 @@ async function handleRequest(
         connection: 'keep-alive',
       });
 
+      const userMessage = body.message.trim();
+      // Captured before streaming: the finally below runs after the request may
+      // have been torn down, and store.session could have changed by then.
+      const sessionIdForTurn = store.session.id;
+      let assistantText = '';
       try {
         for await (const event of runChat({
           project: store.project,
@@ -334,10 +345,12 @@ async function handleRequest(
           store,
           provider: model.provider,
           profile: model.profile,
-          userMessage: body.message.trim(),
+          userMessage,
+          history: store.chatHistory(),
           signal: controller.signal,
           permissions,
         })) {
+          if (event.type === 'text.delta') assistantText += event.text;
           if (controller.signal.aborted || res.writableEnded) break;
           res.write(`${JSON.stringify(event)}\n`);
         }
@@ -346,6 +359,24 @@ async function handleRequest(
           const message = err instanceof Error ? err.message : 'chat_failed';
           res.write(`${JSON.stringify({ type: 'error', code: 'chat_failed', message })}\n`);
           res.write(`${JSON.stringify({ type: 'done', finishReason: 'error' })}\n`);
+        }
+      } finally {
+        // In a finally so it holds however the turn ended — clean break, a
+        // throw from the aborted stream, or a dead socket.
+        if (controller.signal.aborted) {
+          // A cancelled turn is a real event: audit it, and keep the partial
+          // reply out of working memory so the next turn is not built on half
+          // an answer.
+          store.appendAudit({
+            sessionId: sessionIdForTurn,
+            actor: 'user',
+            category: 'model',
+            summary: 'Chat cancelled by user',
+            data: { partialChars: assistantText.length },
+          });
+        } else {
+          // Working memory: record the turn only once it produced a reply.
+          store.appendChatTurn(userMessage, assistantText);
         }
       }
       if (!res.writableEnded) res.end();
@@ -370,6 +401,28 @@ async function handleRequest(
         throw err;
       }
       return;
+    }
+
+    if (pathOnly === '/v1/chat/history') {
+      if (!store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      if (req.method === 'GET') {
+        sendJson(res, 200, { history: store.chatHistory() });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        store.clearChatHistory();
+        const audit = store.appendAudit({
+          sessionId: store.session.id,
+          actor: 'user',
+          category: 'session',
+          summary: 'Cleared conversation history',
+        });
+        sendJson(res, 200, { history: [], events: [{ type: 'audit.logged', entry: audit }] });
+        return;
+      }
     }
 
     if (req.method === 'GET' && pathOnly === '/v1/audit') {

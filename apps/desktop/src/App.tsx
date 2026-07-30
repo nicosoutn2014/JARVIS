@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { JarvisEvent, PermissionRequest, Project } from '@jarvis/contracts';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
@@ -80,6 +80,10 @@ export function App(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
   const [resolvingPermission, setResolvingPermission] = useState(false);
+  const [turns, setTurns] = useState(0);
+  // Aborting the fetch closes the request; the core sees it and cancels the
+  // model call and any running tool.
+  const chatAbort = useRef<AbortController | null>(null);
 
   const checkCore = useCallback(async () => {
     setHealth({ status: 'checking' });
@@ -171,11 +175,14 @@ export function App(): React.JSX.Element {
     setStatus('');
     setActivity([]);
     setPendingPermission(null);
+    const controller = new AbortController();
+    chatAbort.current = controller;
     try {
       const res = await fetch(`${CORE_BASE}/v1/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ message: question }),
+        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -243,16 +250,42 @@ export function App(): React.JSX.Element {
             setError(event.message);
           } else if (event.type === 'done') {
             setStatus('');
+            if (event.finishReason !== 'cancel') setTurns((n) => n + 1);
           }
         }
       }
-    } catch {
-      setError('Core unreachable — run `pnpm dev:core`');
+    } catch (err: unknown) {
+      // An abort is the user's own doing, not a failure to report.
+      if (err instanceof Error && err.name === 'AbortError') {
+        setStatus('');
+      } else {
+        setError('Core unreachable — run `pnpm dev:core`');
+      }
     } finally {
+      chatAbort.current = null;
       setBusy(false);
       setStatus('');
     }
   }, [project, question]);
+
+  const onCancel = useCallback(() => {
+    chatAbort.current?.abort();
+    setStatus('Cancelling…');
+  }, []);
+
+  const onNewConversation = useCallback(async () => {
+    chatAbort.current?.abort();
+    try {
+      await fetch(`${CORE_BASE}/v1/chat/history`, { method: 'DELETE' });
+    } catch {
+      // Clearing local view is still the right outcome if the core is down.
+    }
+    setTurns(0);
+    setAnswer('');
+    setActivity([]);
+    setStatus('');
+    setError(null);
+  }, []);
 
   const onResolvePermission = useCallback(
     async (decision: PermissionDecision) => {
@@ -368,9 +401,16 @@ export function App(): React.JSX.Element {
         </section>
 
         <section className="panel" aria-label="Chat">
-          <label className="label" htmlFor="question">
-            Ask Jarvis about the project
-          </label>
+          <div className="row row-between">
+            <label className="label" htmlFor="question">
+              Ask Jarvis about the project
+            </label>
+            <span className="turn-count">
+              {turns === 0
+                ? 'new conversation'
+                : `${turns} turn${turns === 1 ? '' : 's'} of context`}
+            </span>
+          </div>
           <div className="row">
             <input
               id="question"
@@ -393,6 +433,21 @@ export function App(): React.JSX.Element {
             >
               Ask
             </button>
+            {busy && (
+              <button type="button" className="danger" onClick={onCancel}>
+                Cancel
+              </button>
+            )}
+            {!busy && turns > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void onNewConversation();
+                }}
+              >
+                New conversation
+              </button>
+            )}
           </div>
           {(answer || busy || status) && (
             <pre className="summary">{answer || status || (busy ? 'Thinking…' : '')}</pre>

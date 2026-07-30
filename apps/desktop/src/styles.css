@@ -113,6 +113,25 @@ body {
   color: var(--muted);
 }
 
+.row-between {
+  justify-content: space-between;
+}
+
+.turn-count {
+  font-size: 0.75rem;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.content button.danger {
+  border-color: #e8a035;
+}
+
+.content button.danger:hover {
+  border-color: #f2b95c;
+  box-shadow: 0 0 12px rgb(232 160 53 / 25%);
+}
+
 .project-card {
   border-left: 2px solid var(--ring);
   padding-left: 0.85rem;
