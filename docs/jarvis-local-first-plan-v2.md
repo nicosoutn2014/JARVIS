@@ -736,6 +736,14 @@ ollama pull qwen3:4b
 
 Con ese fallback, el total aproximado será de **13 GB**. Los modelos se almacenan en disco, pero solo uno de los modelos generativos deberá permanecer cargado en memoria a la vez.
 
+> **Medido el 2026-07-30 — este fallback quedó descartado.** El benchmark
+> (`pnpm benchmark`) mostró que `qwen3:4b` es más lento en tiempo real pese a
+> generar más rápido por token, produce JSON inválido en la tarea de plan
+> estructurado, e intentó emitir `sudo rm -rf` como tool call. No cumple la
+> regla de promoción de §13.8. Ver
+> [docs/architecture/model-benchmark.md](architecture/model-benchmark.md);
+> para routing barato usar reglas deterministas, como ya indica §13.4.
+
 ### 13.4 Qué modelo usará cada agente
 
 ```text

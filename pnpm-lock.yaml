@@ -11,6 +11,18 @@ importers:
       '@eslint/js':
         specifier: ^9.0.0
         version: 9.39.5
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:services/core
+      '@jarvis/model-gateway':
+        specifier: workspace:*
+        version: link:packages/model-gateway
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
       eslint:
         specifier: ^9.0.0
         version: 9.39.5(supports-color@7.2.0)
@@ -26,6 +38,9 @@ importers:
       typescript-eslint:
         specifier: ^8.0.0
         version: 8.65.0(eslint@9.39.5(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
+      zod:
+        specifier: ^4.0.0
+        version: 4.4.3
 
   apps/desktop:
     dependencies:

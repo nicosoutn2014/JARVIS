@@ -10,7 +10,7 @@
   "packageManager": "pnpm@11.18.0",
   "scripts": {
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p scripts/tsconfig.json",
     "test": "pnpm -r test",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -18,11 +18,17 @@
     "dev:core": "pnpm --filter @jarvis/core dev",
     "dev:desktop": "pnpm --filter @jarvis/desktop dev",
     "tauri": "pnpm --filter @jarvis/desktop tauri",
+    "benchmark": "node --experimental-strip-types scripts/benchmark-models.ts",
     "init": "./init_jarvis",
     "init:browser": "./init_jarvis --browser",
     "init:core": "./init_jarvis --core"
   },
   "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/model-gateway": "workspace:*",
+    "zod": "^4.0.0",
     "@eslint/js": "^9.0.0",
     "eslint": "^9.0.0",
     "eslint-config-prettier": "^10.0.0",

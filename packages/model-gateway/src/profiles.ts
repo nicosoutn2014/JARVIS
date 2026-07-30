@@ -8,7 +8,10 @@ export const DEFAULT_PROFILES: readonly ModelProfile[] = [
     model: 'qwen3:8b',
     provider: 'ollama',
     temperature: 0.2,
+    // ~24k chars of retrieved content is ~7k tokens, which has to fit inside
+    // numCtx alongside the system prompt, history and the reply.
     maxContextChars: 24_000,
+    numCtx: 12_288,
     timeoutMs: 120_000,
     supportsTools: true,
     think: false,

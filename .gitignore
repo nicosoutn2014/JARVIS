@@ -24,3 +24,6 @@ coverage/
 
 # Local Claude Code settings (per-machine)
 .claude/settings.local.json
+
+# Benchmark output (local measurements, machine-specific)
+benchmark-results.json

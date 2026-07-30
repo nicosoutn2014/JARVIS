@@ -19,6 +19,14 @@ export const ModelProfileSchema = z.object({
   think: z.boolean().default(false),
   /** Ollama keep_alive duration string, e.g. "30m". */
   keepAlive: z.string().min(1).default('30m'),
+  /**
+   * Context window in tokens, sent to the provider as num_ctx. Providers
+   * default this low (Ollama: 4096) and silently truncate anything longer,
+   * which can drop retrieved content — or the system prompt — mid-request.
+   * Master plan §13.1 targets an effective 8K–16K on 16 GB of unified memory;
+   * larger values grow the KV cache and the resident footprint.
+   */
+  numCtx: z.number().int().min(2048).max(131_072).default(8192),
 });
 
 export const ModelHealthSchema = z.object({

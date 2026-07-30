@@ -153,7 +153,7 @@ export class OllamaProvider implements ModelProvider {
       stream: true,
       think: profile.think,
       keep_alive: profile.keepAlive,
-      options: { temperature: profile.temperature },
+      options: { temperature: profile.temperature, num_ctx: profile.numCtx },
       ...(profile.supportsTools && request.tools.length > 0
         ? {
             tools: request.tools.map((t) => ({
