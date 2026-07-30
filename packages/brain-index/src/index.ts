@@ -2,7 +2,7 @@ export { parseMarkdownNote, parseSimpleYaml } from './parse.js';
 export type { ParsedNote, ParsedLink } from './parse.js';
 export { resolveLinkTarget } from './resolve.js';
 export type { NoteIdentity, ResolveResult } from './resolve.js';
-export { discoverBrainCandidates } from './discover.js';
+export { discoverBrainCandidates, pickAutoMountBrain } from './discover.js';
 export type { DiscoverOptions } from './discover.js';
 export { walkVaultMarkdown } from './walk.js';
 export type { VaultFile } from './walk.js';

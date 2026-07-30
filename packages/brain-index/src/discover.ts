@@ -170,3 +170,34 @@ async function countMarkdown(dir: string, signal?: AbortSignal): Promise<number>
   }
   return count;
 }
+
+/**
+ * Pick the brain to mount automatically when a project is opened.
+ *
+ * The product behaviour is: if the project has a brain, mount it without
+ * asking; if it does not, carry on silently. So this returns a candidate only
+ * when the signal is unambiguous — an explicit `.jarvis/project.json` setting,
+ * an `.obsidian` directory, or a conventional `brain/` folder — and only when
+ * one candidate clearly leads. A tie between equally plausible roots is
+ * genuinely the user's call, so it returns `undefined` and the UI asks.
+ *
+ * `markdown_dense` never auto-mounts: "this folder has a lot of Markdown" is a
+ * guess, and guessing wrong means indexing the wrong tree.
+ */
+export function pickAutoMountBrain(
+  candidates: readonly BrainCandidate[],
+): BrainCandidate | undefined {
+  const confident = candidates.filter(
+    (c) => c.reason === 'jarvis_config' || c.reason === 'obsidian' || c.reason === 'brain_dirname',
+  );
+  if (confident.length === 0) return undefined;
+
+  const sorted = [...confident].sort((a, b) => b.score - a.score);
+  const top = sorted[0]!;
+  // An explicit configuration always wins outright.
+  if (top.reason === 'jarvis_config') return top;
+
+  const runnerUp = sorted[1];
+  if (runnerUp !== undefined && top.score - runnerUp.score < 10) return undefined;
+  return top;
+}

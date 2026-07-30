@@ -41,6 +41,11 @@ export const brainSearchTool: RegisteredTool<
     const brain = ctx.store.brain;
     if (!brain) throw new Error('No brain indexed — confirm a brain root first');
     const hits = brain.store.search(input.query, input.limit);
+    // Search is the most common way a question reaches the graph, so every hit
+    // is announced — this is the data the 3D view highlights.
+    for (const node of hits) {
+      ctx.onEvent?.({ type: 'brain.node.read', node });
+    }
     return {
       hits: hits.map((n) => ({
         id: n.id,

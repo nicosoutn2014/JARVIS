@@ -46,6 +46,9 @@ export const brainPathTool: RegisteredTool<
     if (!ids) return { found: false, path: [] };
     const pathNodes = ids.map((id) => {
       const n = brain.store.getNode(id)!;
+      // Announced in traversal order so the graph can animate along the route
+      // rather than lighting the whole path at once.
+      ctx.onEvent?.({ type: 'brain.node.read', node: n });
       return { id: n.id, title: n.title, path: n.path };
     });
     return { found: true, path: pathNodes };

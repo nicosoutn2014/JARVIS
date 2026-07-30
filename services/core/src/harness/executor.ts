@@ -28,6 +28,7 @@ export type ExecutorEvent =
       | { type: 'permission.receipt' }
       | { type: 'plan.step.started' }
       | { type: 'plan.step.completed' }
+      | { type: 'brain.node.read' }
     >
   | { type: 'error'; code: string; message: string };
 
@@ -54,7 +55,8 @@ function isStreamable(ev: JarvisEvent): ev is Extract<ExecutorEvent, JarvisEvent
     ev.type === 'permission.resolved' ||
     ev.type === 'permission.receipt' ||
     ev.type === 'plan.step.started' ||
-    ev.type === 'plan.step.completed'
+    ev.type === 'plan.step.completed' ||
+    ev.type === 'brain.node.read'
   );
 }
 

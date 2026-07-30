@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { discoverBrainCandidates } from './discover.js';
+import { discoverBrainCandidates, pickAutoMountBrain } from './discover.js';
 import { indexBrain } from './index-brain.js';
 import { parseMarkdownNote } from './parse.js';
 import { resolveLinkTarget } from './resolve.js';
@@ -109,5 +109,46 @@ describe('indexBrain + queries', () => {
     expect(orphan?.status).toBe('orphan');
 
     store.close();
+  });
+});
+
+describe('pickAutoMountBrain', () => {
+  const c = (
+    path: string,
+    reason: 'obsidian' | 'brain_dirname' | 'jarvis_config' | 'markdown_dense',
+    score: number,
+  ) => ({ path, reason, score, hasObsidian: reason === 'obsidian' });
+
+  it('auto-mounts a lone recognizable brain', () => {
+    expect(pickAutoMountBrain([c('vault', 'obsidian', 95)])?.path).toBe('vault');
+    expect(pickAutoMountBrain([c('brain', 'brain_dirname', 80)])?.path).toBe('brain');
+  });
+
+  it('always honours an explicit .jarvis/project.json setting', () => {
+    const picked = pickAutoMountBrain([
+      c('notes', 'jarvis_config', 100),
+      c('vault', 'obsidian', 99),
+    ]);
+    expect(picked?.path).toBe('notes');
+  });
+
+  // Mounting the wrong tree is worse than asking one question.
+  it('declines when two candidates are equally plausible', () => {
+    expect(pickAutoMountBrain([c('a', 'obsidian', 92), c('b', 'obsidian', 91)])).toBeUndefined();
+  });
+
+  it('auto-mounts when one candidate clearly leads', () => {
+    expect(pickAutoMountBrain([c('a', 'obsidian', 100), c('b', 'brain_dirname', 80)])?.path).toBe(
+      'a',
+    );
+  });
+
+  // "Lots of Markdown here" is a guess, not a brain.
+  it('never auto-mounts a density-only guess', () => {
+    expect(pickAutoMountBrain([c('docs', 'markdown_dense', 70)])).toBeUndefined();
+  });
+
+  it('returns nothing for a project with no brain', () => {
+    expect(pickAutoMountBrain([])).toBeUndefined();
   });
 });

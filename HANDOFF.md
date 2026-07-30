@@ -11,7 +11,9 @@ Prompts in plan §16: **one prompt per session.**
 - Index at `{project}/.jarvis/brain-index.sqlite` (vault Markdown never mutated)
 - API: `GET/POST /v1/brain`, `GET /v1/brain/candidates`, `POST /v1/brain/reindex`
 - Tools: `brain_query`, `brain_neighbors`, `brain_path`, `brain_search` (level 0)
-- Desktop: brain candidate confirm + index stats
+- **Auto-mount:** selecting a project mounts a recognizable brain by itself
+  (`.jarvis/project.json` / `.obsidian` / `brain/`), indexing in the background;
+  a project with no brain proceeds silently. Only genuine ambiguity prompts.
 - Docs: [brain-index-fase4.md](docs/architecture/brain-index-fase4.md),
   [wikilink-resolution.md](docs/architecture/wikilink-resolution.md)
 
@@ -32,6 +34,15 @@ pnpm benchmark
 ## Next: Prompt 6 (Fase 5)
 
 3D brain graph (React Three Fiber) — plan §16 Prompt 6.
+
+The graph is the **default view** for a project with a brain: it appears and
+animates in on its own, building up while the background index runs. No brain
+means the normal layout, with no empty graph and no notice.
+
+Highlighting as the user asks is driven by `brain.node.read` events, which the
+core streams on `/v1/chat` and `/v1/tasks` in the order notes were touched.
+`brain_query`, `brain_neighbors`, `brain_search` and `brain_path` all emit them.
+Never animate a path the core did not report.
 
 ## Non-negotiable
 

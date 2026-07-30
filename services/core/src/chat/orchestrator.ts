@@ -20,6 +20,11 @@ export type StreamChatEvent =
       | { type: 'permission.requested' }
       | { type: 'permission.resolved' }
       | { type: 'permission.receipt' }
+      // Needed by the 3D graph: these say which notes a question actually
+      // touched, so the UI can highlight the real retrieval path.
+      | { type: 'brain.node.read' }
+      | { type: 'brain.indexed' }
+      | { type: 'brain.invalidated' }
     >
   | {
       type: 'model.usage';
@@ -55,7 +60,10 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
     ev.type === 'audit.logged' ||
     ev.type === 'permission.requested' ||
     ev.type === 'permission.resolved' ||
-    ev.type === 'permission.receipt'
+    ev.type === 'permission.receipt' ||
+    ev.type === 'brain.node.read' ||
+    ev.type === 'brain.indexed' ||
+    ev.type === 'brain.invalidated'
   );
 }
 

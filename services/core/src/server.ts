@@ -10,6 +10,7 @@ import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
 import { listAgentDefinitions, runTask } from './harness/index.js';
 import { openAndIndexBrain } from './brain/runtime.js';
+import { startBrainAutoMount } from './brain/auto-mount.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
 import { createCoreStore, type CoreStore } from './store.js';
@@ -203,9 +204,14 @@ async function handleRequest(
       }
       try {
         const result = await selectProject(store, body.path);
+        // A project with a brain mounts it without a second question; one
+        // without a brain proceeds silently. Discovery is quick; the index
+        // itself runs detached, so this does not delay the response.
+        const brain = await startBrainAutoMount(store, result.project);
         sendJson(res, 200, {
           project: result.project,
           session: result.session,
+          brain,
           events: result.events,
         });
       } catch (err: unknown) {

@@ -377,7 +377,21 @@ Al abrir un proyecto, Jarvis buscará señales configurables:
 - archivos Markdown con wikilinks
 - archivo de configuración opcional `.jarvis/project.json`
 
-No se asumirá un único nombre de carpeta. El usuario podrá elegir qué subdirectorio representa el brain.
+No se asumirá un único nombre de carpeta.
+
+**Montaje automático (corregido el 2026-07-30).** Al seleccionar el proyecto, si
+tiene un brain reconocible —`.jarvis/project.json`, `.obsidian/` o una carpeta
+`brain/`— Jarvis lo monta **solo, sin preguntar**, y lo representa en el grafo
+3D. Si el proyecto no tiene brain, se sigue como si nada: la ausencia es normal,
+no un error, y no debe generar ningún aviso.
+
+Solo se le pregunta al usuario cuando hay **varios candidatos igual de
+plausibles**, porque ahí montar el árbol equivocado es peor que preguntar. Una
+carpeta detectada apenas por densidad de Markdown nunca se monta sola: eso es
+una conjetura.
+
+El indexado corre en segundo plano para que elegir proyecto sea instantáneo
+incluso en un vault grande, y un fallo al indexar no rompe la sesión.
 
 ### Parser
 
@@ -1319,7 +1333,7 @@ Implement project brain discovery and indexing for an existing Obsidian-compatib
 
 Requirements:
 - Detect .obsidian directories and likely Markdown brain directories within the active project.
-- Let the user confirm or choose the brain root.
+- Mount a recognizable brain automatically when the project is selected, without asking. Only prompt when several candidates are equally plausible. A project with no brain proceeds silently.
 - Parse Markdown files, YAML frontmatter, headings, tags, aliases, wikilinks, embedded links, and standard Markdown links.
 - Build nodes, edges, backlinks, broken links, and orphan notes.
 - Use SQLite for the index and update incrementally using file hashes/mtime.
@@ -1340,12 +1354,14 @@ Build the first functional 3D brain visualization.
 Requirements:
 - React Three Fiber.
 - Render brain nodes and edges from the indexed graph.
+- The graph appears by itself when a project with a brain is opened, animating in. It is the default view for such a project, not something the user has to summon. A project without a brain shows the normal layout with no empty graph and no notice.
+- While the background index runs, show the graph building up rather than a blank area or a blocking spinner.
 - Keep the Jarvis visualization area fixed on the right and vertically centered.
 - Place the graph in the main/left content area.
 - Calculate force layout in a Web Worker.
 - Cache stable node positions.
 - Support node selection, search, filters, focus, neighbors, and reset camera.
-- Animate actual retrieval paths emitted by Jarvis Core.
+- **As the user asks questions, highlight and filter the graph to match.** Drive this from the `brain.node.read` events the core streams on `/v1/chat` and `/v1/tasks` — they name the notes a question actually touched, in the order they were touched. Dim what was not consulted, light the retrieval path, and return to the resting state when the answer ends. Never animate a path the core did not report.
 - Use adaptive quality settings based on node count and device type.
 - Provide a reduced mobile mode.
 - Avoid excessive bloom, particles, and continuous expensive effects.

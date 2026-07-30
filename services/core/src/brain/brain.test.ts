@@ -130,3 +130,110 @@ describe('brain index passes', () => {
     third.store.close();
   });
 });
+
+describe('brain auto-mount', () => {
+  // The product behaviour the plan now states: opening a project with a brain
+  // mounts it without a second question.
+  it('mounts a recognizable brain when the project is selected', async () => {
+    const root = await canonicalizeRoot(await tempProjectWithVault());
+    const { startCoreServer } = await import('../server.js');
+    const core = await startCoreServer({ port: 0 });
+    try {
+      const base = `http://127.0.0.1:${core.port}`;
+      const res = await fetch(`${base}/v1/project`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: root }),
+      });
+      const body = (await res.json()) as { brain?: { status: string; brainPath?: string } };
+      expect(body.brain?.status).toBe('indexing');
+      expect(body.brain?.brainPath).toBe('vault');
+
+      // Indexing is detached, so wait for it to settle.
+      let status = 'none';
+      for (let i = 0; i < 60 && status !== 'ready'; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const got = (await (await fetch(`${base}/v1/brain`)).json()) as { status: string };
+        status = got.status;
+      }
+      expect(status).toBe('ready');
+    } finally {
+      await core.shutdown();
+    }
+  });
+
+  // Absence of a brain is normal and must be silent.
+  it('proceeds silently for a project with no brain', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-nobrain-'));
+    leftovers.push(dir);
+    const { startCoreServer } = await import('../server.js');
+    const core = await startCoreServer({ port: 0 });
+    try {
+      const base = `http://127.0.0.1:${core.port}`;
+      const res = await fetch(`${base}/v1/project`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: dir }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { brain?: { status: string } };
+      expect(body.brain?.status).toBe('none');
+      const brain = (await (await fetch(`${base}/v1/brain`)).json()) as { status: string };
+      expect(brain.status).toBe('none');
+    } finally {
+      await core.shutdown();
+    }
+  });
+});
+
+describe('retrieval events reach the client', () => {
+  // Regression: brain.node.read was emitted by the tools but filtered out of
+  // the chat stream, so the 3D view had no data to highlight with.
+  it('streams brain.node.read over /v1/chat', async () => {
+    const root = await canonicalizeRoot(await tempProjectWithVault());
+    const { startCoreServer } = await import('../server.js');
+    const { MockProvider, getProfile } = await import('@jarvis/model-gateway');
+
+    const provider = new MockProvider();
+    provider.enqueue({
+      events: [
+        {
+          type: 'tool_call',
+          call: { id: 'c1', name: 'brain_search', arguments: { query: 'architecture' } },
+        },
+      ],
+    });
+    const profile = getProfile('mock');
+    const core = await startCoreServer({
+      port: 0,
+      model: { provider, profile, profiles: [profile] },
+    });
+    try {
+      const base = `http://127.0.0.1:${core.port}`;
+      await fetch(`${base}/v1/project`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: root }),
+      });
+      for (let i = 0; i < 60; i++) {
+        const got = (await (await fetch(`${base}/v1/brain`)).json()) as { status: string };
+        if (got.status === 'ready') break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      const chat = await fetch(`${base}/v1/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: '¿Qué dice el brain sobre arquitectura?' }),
+      });
+      const ndjson = await chat.text();
+      const types = ndjson
+        .trim()
+        .split('\n')
+        .map((l) => (JSON.parse(l) as { type: string }).type);
+      expect(types).toContain('brain.node.read');
+    } finally {
+      await core.shutdown();
+    }
+  });
+});
