@@ -5,8 +5,9 @@ as a sandbox, tiered permissions, local LLMs via Ollama, local STT, and an
 Obsidian-brain 3D graph. See [the master plan](docs/jarvis-local-first-plan-v2.md)
 and [docs/architecture/overview.md](docs/architecture/overview.md).
 
-**Status: Fase 0** — monorepo foundation, shared contracts, core skeleton,
-desktop shell. No AI, audio, or tool execution yet.
+**Status: Fase 1 (Prompt 1)** — active project selection, read-only sandbox
+tools (`list_files` / `read_file` / `search_text`), audit logging. Ollama /
+streaming chat is Prompt 2 (not done yet).
 
 ## Requirements
 
@@ -23,16 +24,24 @@ pnpm install
 
 ## Develop
 
-```bash
-# Terminal 1 — Jarvis Core (http://127.0.0.1:4820/health)
-pnpm dev:core
+One-shot (core + UI, Ctrl+C stops both):
 
-# Terminal 2 — desktop shell (Tauri window; first run compiles Rust deps)
-pnpm tauri dev
+```bash
+./init_jarvis              # core + Tauri native window
+./init_jarvis --browser    # core + Vite at http://127.0.0.1:5173
+./init_jarvis --core       # core only
+# or: pnpm init / pnpm init:browser / pnpm init:core
 ```
 
-`pnpm dev:desktop` runs the UI in a plain browser at `http://127.0.0.1:5173`
-when the native window isn't needed.
+Manual (two terminals):
+
+```bash
+pnpm dev:core              # http://127.0.0.1:4820/health
+pnpm tauri dev             # native window (first Rust compile is slow)
+```
+
+`pnpm dev:desktop` is the browser UI alone. The native directory picker only
+works inside Tauri; in the browser use the absolute-path field.
 
 ## Verify
 
@@ -43,24 +52,28 @@ pnpm test
 pnpm build
 ```
 
-`pnpm build` builds contracts, core, and the frontend bundle. Native app
-bundling is intentionally deferred (ADR 0002).
+`pnpm build` builds contracts, project-sandbox, core, and the frontend bundle.
+Native app bundling is intentionally deferred (ADR 0002).
 
 ## Repo layout
 
 ```text
-apps/desktop       Tauri 2 + React shell
-services/core      Node sidecar: harness API (loopback only)
-packages/contracts Zod schemas shared by every boundary
-docs/adr           Architecture decision records
-docs/security      Threat model
-docs/prompts       Phase prompts for AI-assisted development
+apps/desktop              Tauri 2 + React shell
+services/core             Node sidecar: harness API (loopback only)
+packages/contracts        Zod schemas shared by every boundary
+packages/project-sandbox  Path canonicalize + containment
+docs/adr                  Architecture decision records
+docs/security             Threat model + sandbox guarantees
+docs/prompts              Phase prompts for AI-assisted development
 ```
 
-## Security ground rules (Fase 0)
+## Security ground rules
 
-- The webview gets no filesystem/shell/network capabilities.
-- The core binds to `127.0.0.1` only.
+- The webview gets only a directory picker (`dialog:allow-open`) — no
+  filesystem/shell capabilities for reading project files.
+- The core binds to `127.0.0.1` only; all FS power lives there.
+- Every tool path is canonicalized and containment-checked.
 - Secrets never enter the repo; `.env*` is gitignored, real secrets will live
   in the macOS Keychain.
-- Details: [docs/security/threat-model.md](docs/security/threat-model.md).
+- Details: [docs/security/threat-model.md](docs/security/threat-model.md),
+  [docs/security/sandbox-fase1.md](docs/security/sandbox-fase1.md).

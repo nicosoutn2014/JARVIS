@@ -33,10 +33,12 @@ An agent or crafted input tries to read/write outside the active project via
 `../`, symlinked directories, absolute paths, or mounts.
 
 - Canonicalize every path (resolve symlinks) and verify containment against
-  the canonical project root before any operation. _(planned: Fase 1)_
+  the canonical project root before any operation.
+  **Implemented (Fase 1 / Prompt 1)** in `@jarvis/project-sandbox`; all
+  read tools go through it. See [sandbox-fase1.md](sandbox-fase1.md).
 - Contracts already reject `..` and non-relative brain paths at parse time.
-- Adversarial tests are a phase-gate requirement (traversal, symlink escape,
-  malformed paths). _(planned: Fase 1)_
+- Adversarial tests cover traversal, symlink escape, absolute external paths,
+  malformed/NUL paths, missing/binary/huge files.
 
 ### T2 — Command injection / dangerous execution
 
@@ -92,7 +94,8 @@ Deleting files, overwriting work, breaking the repo.
 - Tiered permissions (0–4) with per-level confirmation UX; diffs/dry-runs
   before writes; preference for reversible operations (patches, branches).
   _(planned: Fase 2+)_
-- Append-only audit log of every side-effectful operation, from Fase 1.
+- Append-only audit log of every side-effectful operation.
+  **In-memory audit implemented (Fase 1 / Prompt 1)**; persistence later.
 
 ### T7 — Voice-channel risks
 

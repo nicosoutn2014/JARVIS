@@ -21,3 +21,6 @@ apps/desktop/src-tauri/gen/
 
 # Test coverage
 coverage/
+
+# Local Claude Code settings (per-machine)
+.claude/settings.local.json

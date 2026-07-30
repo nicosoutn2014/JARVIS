@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# init_jarvis — start Jarvis Core + desktop shell for local development.
+#
+# Usage:
+#   ./init_jarvis              # core + Tauri native window
+#   ./init_jarvis --browser   # core + Vite UI in the browser (no Rust compile)
+#   ./init_jarvis --core      # core only
+#
+# Env:
+#   JARVIS_CORE_PORT   default 4820
+#   PATH should include Node ≥ 24 and (for Tauri) cargo (~/.cargo/bin)
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+MODE="tauri"
+for arg in "$@"; do
+  case "$arg" in
+    --browser | -b) MODE="browser" ;;
+    --core | -c) MODE="core" ;;
+    --help | -h)
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg (try --help)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Prefer Homebrew Node 24 when the default node is too old for pnpm 11.
+if [[ -x /opt/homebrew/opt/node@24/bin/node ]]; then
+  export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+fi
+if [[ -d "$HOME/.cargo/bin" ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+# Homebrew rustup often leaves toolchain bins outside PATH when ~/.cargo/bin
+# shims were never created — resolve cargo via rustup.
+if ! command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+  _cargo="$(rustup which cargo 2>/dev/null || true)"
+  if [[ -n "$_cargo" && -x "$_cargo" ]]; then
+    export PATH="$(dirname "$_cargo"):$PATH"
+  fi
+  unset _cargo
+fi
+
+CORE_PORT="${JARVIS_CORE_PORT:-4820}"
+CORE_URL="http://127.0.0.1:${CORE_PORT}/health"
+CORE_PID=""
+UI_PID=""
+
+cleanup() {
+  local code=$?
+  trap - EXIT INT TERM
+  echo ""
+  echo "[init_jarvis] shutting down…"
+  if [[ -n "$UI_PID" ]] && kill -0 "$UI_PID" 2>/dev/null; then
+    kill "$UI_PID" 2>/dev/null || true
+    wait "$UI_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$CORE_PID" ]] && kill -0 "$CORE_PID" 2>/dev/null; then
+    kill "$CORE_PID" 2>/dev/null || true
+    wait "$CORE_PID" 2>/dev/null || true
+  fi
+  exit "$code"
+}
+trap cleanup EXIT INT TERM
+
+need_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "[init_jarvis] missing required command: $1" >&2
+    exit 1
+  fi
+}
+
+need_cmd node
+need_cmd pnpm
+
+NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+if [[ "$NODE_MAJOR" -lt 24 ]]; then
+  echo "[init_jarvis] Node ≥ 24 required (found $(node -v))." >&2
+  echo "  tip: export PATH=\"/opt/homebrew/opt/node@24/bin:\$PATH\"" >&2
+  exit 1
+fi
+
+if [[ ! -d node_modules ]]; then
+  echo "[init_jarvis] installing dependencies…"
+  pnpm install
+fi
+
+# Build workspace packages the core imports (package exports → dist).
+echo "[init_jarvis] building workspace packages…"
+pnpm --filter @jarvis/contracts build
+pnpm --filter @jarvis/project-sandbox build
+pnpm --filter @jarvis/core build
+
+if curl -sf "$CORE_URL" >/dev/null 2>&1; then
+  echo "[init_jarvis] core already healthy at $CORE_URL — reusing it"
+else
+  echo "[init_jarvis] starting core on 127.0.0.1:${CORE_PORT}…"
+  JARVIS_CORE_PORT="$CORE_PORT" pnpm dev:core &
+  CORE_PID=$!
+
+  echo -n "[init_jarvis] waiting for core"
+  for _ in $(seq 1 80); do
+    if curl -sf "$CORE_URL" >/dev/null 2>&1; then
+      echo " — ready"
+      break
+    fi
+    if ! kill -0 "$CORE_PID" 2>/dev/null; then
+      echo ""
+      echo "[init_jarvis] core exited before becoming healthy" >&2
+      exit 1
+    fi
+    echo -n "."
+    sleep 0.25
+  done
+  if ! curl -sf "$CORE_URL" >/dev/null 2>&1; then
+    echo ""
+    echo "[init_jarvis] timed out waiting for $CORE_URL" >&2
+    exit 1
+  fi
+fi
+
+case "$MODE" in
+  core)
+    echo "[init_jarvis] core only — $CORE_URL"
+    echo "[init_jarvis] Ctrl+C to stop"
+    if [[ -n "$CORE_PID" ]]; then
+      wait "$CORE_PID"
+    else
+      # Reused an external core; block until interrupted.
+      while true; do sleep 3600; done
+    fi
+    ;;
+  browser)
+    echo "[init_jarvis] starting desktop UI (browser) at http://127.0.0.1:5173 …"
+    pnpm dev:desktop &
+    UI_PID=$!
+    echo "[init_jarvis] Ctrl+C to stop"
+    wait "$UI_PID"
+    ;;
+  tauri)
+    if ! command -v cargo >/dev/null 2>&1; then
+      echo "[init_jarvis] cargo not found — falling back to browser UI" >&2
+      echo "  fix: ensure rustup toolchain is on PATH, e.g." >&2
+      echo "       rustup default stable && export PATH=\"\$HOME/.cargo/bin:\$PATH\"" >&2
+      MODE="browser"
+      echo "[init_jarvis] starting desktop UI (browser) at http://127.0.0.1:5173 …"
+      pnpm dev:desktop &
+      UI_PID=$!
+      echo "[init_jarvis] Ctrl+C to stop"
+      wait "$UI_PID"
+    else
+      echo "[init_jarvis] using cargo $(cargo --version 2>/dev/null | awk '{print $2}')"
+      echo "[init_jarvis] starting Tauri desktop (first compile can take a few minutes)…"
+      pnpm tauri dev &
+      UI_PID=$!
+      echo "[init_jarvis] Ctrl+C to stop"
+      wait "$UI_PID"
+    fi
+    ;;
+esac

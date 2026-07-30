@@ -1,12 +1,29 @@
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startCoreServer, type CoreServer } from './server.js';
+import { createCoreStore } from './store.js';
 
 let core: CoreServer | undefined;
+const leftovers: string[] = [];
 
 afterEach(async () => {
   await core?.shutdown();
   core = undefined;
+  const { rm } = await import('node:fs/promises');
+  await Promise.all(
+    leftovers.splice(0).map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)),
+  );
 });
+
+async function makeProjectDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-api-'));
+  leftovers.push(dir);
+  await mkdir(path.join(dir, 'docs'));
+  await writeFile(path.join(dir, 'docs', 'readme.md'), '# Hello\n', 'utf8');
+  return dir;
+}
 
 describe('core server', () => {
   it('serves /health on loopback', async () => {
@@ -30,5 +47,91 @@ describe('core server', () => {
     await core.shutdown();
     core = undefined;
     await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow();
+  });
+
+  it('selects a project and serves inspect + tools', async () => {
+    const dir = await makeProjectDir();
+    core = await startCoreServer({ port: 0, store: createCoreStore() });
+    const base = `http://127.0.0.1:${core.port}`;
+
+    const missing = await fetch(`${base}/v1/project`);
+    expect(missing.status).toBe(404);
+
+    const selected = await fetch(`${base}/v1/project`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: dir }),
+    });
+    expect(selected.status).toBe(200);
+    const selBody = (await selected.json()) as {
+      project: { displayName: string; rootPath: string };
+    };
+    expect(selBody.project.displayName).toBe(path.basename(dir));
+
+    const got = await fetch(`${base}/v1/project`);
+    expect(got.status).toBe(200);
+
+    const invoke = await fetch(`${base}/v1/tools/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ toolName: 'list_files', input: { path: '.' } }),
+    });
+    expect(invoke.status).toBe(200);
+    const invokeBody = (await invoke.json()) as { result: { status: string } };
+    expect(invokeBody.result.status).toBe('ok');
+
+    const inspect = await fetch(`${base}/v1/inspect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'Hello' }),
+    });
+    expect(inspect.status).toBe(200);
+    const inspectBody = (await inspect.json()) as { summary: string; events: unknown[] };
+    expect(inspectBody.summary).toContain('Sandbox inspect');
+    expect(inspectBody.events.length).toBeGreaterThan(0);
+
+    const audit = await fetch(`${base}/v1/audit`);
+    expect(audit.status).toBe(200);
+    const auditBody = (await audit.json()) as { entries: unknown[] };
+    expect(auditBody.entries.length).toBeGreaterThan(0);
+  });
+
+  it('rejects a sessionId that does not match the active session', async () => {
+    const dir = await makeProjectDir();
+    core = await startCoreServer({ port: 0 });
+    const base = `http://127.0.0.1:${core.port}`;
+    await fetch(`${base}/v1/project`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: dir }),
+    });
+    const res = await fetch(`${base}/v1/tools/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ toolName: 'list_files', input: { path: '.' }, sessionId: 'spoofed' }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('invalid_session');
+  });
+
+  it('rejects a non-existent project path', async () => {
+    core = await startCoreServer({ port: 0 });
+    const res = await fetch(`http://127.0.0.1:${core.port}/v1/project`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: '/tmp/jarvis-missing-' + Date.now() }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('answers CORS preflight for loopback origins', async () => {
+    core = await startCoreServer({ port: 0 });
+    const res = await fetch(`http://127.0.0.1:${core.port}/v1/project`, {
+      method: 'OPTIONS',
+      headers: { origin: 'http://127.0.0.1:5173' },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('access-control-allow-origin')).toBe('http://127.0.0.1:5173');
   });
 });

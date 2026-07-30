@@ -12,5 +12,5 @@ directory only gains files if prompts need to be versioned independently.
 Status:
 
 - ✅ Prompt 0 — Constitución del proyecto (Fase 0) — executed 2026-07-30
-- ⬜ Prompt 1 — Proyecto activo y sandbox de lectura (Fase 1)
+- ✅ Prompt 1 — Proyecto activo y sandbox de lectura (Fase 1) — executed 2026-07-30
 - ⬜ Prompt 2 — Ollama gateway y chat streaming (Fase 1)

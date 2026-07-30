@@ -11,14 +11,16 @@
     }
   },
   "scripts": {
-    "dev": "node --watch --experimental-strip-types src/main.ts",
+    "dev": "node scripts/dev.mjs",
     "start": "node dist/main.js",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@jarvis/contracts": "workspace:*"
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/project-sandbox": "workspace:*",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

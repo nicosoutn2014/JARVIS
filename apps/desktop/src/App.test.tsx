@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App.js';
 
 describe('App', () => {
-  it('renders the shell with the Jarvis visual on the right', () => {
+  it('renders the shell with project controls and Jarvis visual', () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain('J.A.R.V.I.S');
     expect(html).toContain('jarvis-visual');
-    expect(html).toContain('Core status unknown');
+    expect(html).toContain('Select project');
+    expect(html).toContain('Tool activity');
+    expect(html).toContain('Fase 1');
   });
 });

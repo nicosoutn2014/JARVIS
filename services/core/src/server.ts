@@ -1,43 +1,97 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
+import { isSandboxError } from '@jarvis/project-sandbox';
+import { inspectProject } from './inspect.js';
+import { selectProject } from './project.js';
+import { createCoreStore, type CoreStore } from './store.js';
+import { invokeTool, listToolDeclarations } from './tools/registry.js';
 
 export interface CoreServerOptions {
   /** Port to listen on. 0 lets the OS choose (used in tests). */
   port: number;
   /** Interface to bind. Must stay loopback until the LAN gateway (Fase 11) adds auth. */
   host?: string;
+  /** Injectable store for tests. */
+  store?: CoreStore;
 }
 
 export interface CoreServer {
   server: Server;
   port: number;
+  store: CoreStore;
   /** Stops accepting connections and waits for in-flight requests, with a hard deadline. */
   shutdown: (timeoutMs?: number) => Promise<void>;
 }
 
 const VERSION = '0.1.0';
 
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (origin === undefined || origin === 'null') return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'tauri:') return true;
+    if (url.hostname === 'tauri.localhost') return true;
+    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function applyCors(req: IncomingMessage, res: ServerResponse): void {
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && isAllowedOrigin(origin)) {
+    res.setHeader('access-control-allow-origin', origin);
+    res.setHeader('vary', 'Origin');
+  } else if (origin === undefined) {
+    res.setHeader('access-control-allow-origin', '*');
+  }
+  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-headers', 'content-type');
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const limit = 1024 * 1024;
+  for await (const rawChunk of req) {
+    const chunk: unknown = rawChunk;
+    const buf =
+      typeof chunk === 'string'
+        ? Buffer.from(chunk)
+        : Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk as Uint8Array);
+    total += buf.length;
+    if (total > limit) {
+      throw new Error('body_too_large');
+    }
+    chunks.push(buf);
+  }
+  if (chunks.length === 0) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (raw.trim() === '') return {};
+  return JSON.parse(raw) as unknown;
+}
+
 export async function startCoreServer(options: CoreServerOptions): Promise<CoreServer> {
   const host = options.host ?? '127.0.0.1';
+  const store = options.store ?? createCoreStore();
   const startedAt = Date.now();
 
   const server = createServer((req, res) => {
-    if (req.method === 'GET' && req.url === '/health') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          version: VERSION,
-          uptimeMs: Date.now() - startedAt,
-        }),
-      );
-      return;
-    }
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: 'not_found' }));
+    void handleRequest(req, res, store, startedAt);
   });
 
-  // Track open sockets so shutdown can enforce its deadline.
   const sockets = new Set<Socket>();
   server.on('connection', (socket) => {
     sockets.add(socket);
@@ -57,6 +111,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
   return {
     server,
     port: address.port,
+    store,
     shutdown: async (timeoutMs = 5000) => {
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -71,4 +126,141 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
       }
     },
   };
+}
+
+async function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  store: CoreStore,
+  startedAt: number,
+): Promise<void> {
+  applyCors(req, res);
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  const url = req.url ?? '/';
+  const pathOnly = url.split('?')[0] ?? '/';
+
+  try {
+    if (req.method === 'GET' && pathOnly === '/health') {
+      sendJson(res, 200, {
+        status: 'ok',
+        version: VERSION,
+        uptimeMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/project') {
+      if (!store.project) {
+        sendJson(res, 404, { error: 'no_project' });
+        return;
+      }
+      sendJson(res, 200, { project: store.project, session: store.session });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/project') {
+      const body = (await readJsonBody(req)) as { path?: unknown };
+      if (typeof body.path !== 'string' || body.path.trim() === '') {
+        sendJson(res, 400, { error: 'path_required' });
+        return;
+      }
+      try {
+        const result = await selectProject(store, body.path);
+        sendJson(res, 200, {
+          project: result.project,
+          session: result.session,
+          events: result.events,
+        });
+      } catch (err: unknown) {
+        if (isSandboxError(err)) {
+          sendJson(res, 400, { error: err.code, message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/tools') {
+      sendJson(res, 200, { tools: listToolDeclarations() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/tools/invoke') {
+      if (!store.project || !store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = (await readJsonBody(req)) as {
+        toolName?: unknown;
+        input?: unknown;
+        sessionId?: unknown;
+      };
+      if (typeof body.toolName !== 'string') {
+        sendJson(res, 400, { error: 'toolName_required' });
+        return;
+      }
+      if (body.sessionId !== undefined && body.sessionId !== store.session.id) {
+        sendJson(res, 400, { error: 'invalid_session' });
+        return;
+      }
+      const result = await invokeTool({
+        toolName: body.toolName,
+        input: body.input ?? {},
+        project: store.project,
+        sessionId: store.session.id,
+        store,
+      });
+      sendJson(res, 200, {
+        call: result.call,
+        result: result.result,
+        events: result.events,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/inspect') {
+      if (!store.project || !store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = (await readJsonBody(req)) as { question?: unknown };
+      const question = typeof body.question === 'string' ? body.question : '';
+      try {
+        const result = await inspectProject(store, question);
+        sendJson(res, 200, result);
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message === 'no_project') {
+          sendJson(res, 409, { error: 'no_project' });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/audit') {
+      sendJson(res, 200, { entries: store.recentAudit() });
+      return;
+    }
+
+    sendJson(res, 404, { error: 'not_found' });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message === 'body_too_large') {
+      sendJson(res, 413, { error: 'body_too_large' });
+      return;
+    }
+    if (err instanceof SyntaxError) {
+      sendJson(res, 400, { error: 'invalid_json' });
+      return;
+    }
+    console.error('[core] request error', err);
+    sendJson(res, 500, { error: 'internal' });
+  }
 }

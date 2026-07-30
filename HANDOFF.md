@@ -19,24 +19,23 @@ significant AI-assisted session.
 
 ## Current state (2026-07-30)
 
-**Fase 0 is complete** (commit `3014671` on `main`). Everything verified:
-`pnpm lint`, `pnpm typecheck`, `pnpm test` (19 tests), `pnpm build`, and
-`cargo check` all pass.
+**Prompt 1 is complete** on top of Fase 0 (`3014671`). Read-only sandbox is
+live: project selection, path containment, three FS tools, audit, desktop UI.
 
-What exists:
+What exists beyond Fase 0:
 
-- `packages/contracts` — Zod v4 schemas: project, session, permission
-  request/receipt, tool declaration/call/result, audit entry, event union.
-  Single source of truth for every boundary; validate at runtime, infer types.
-- `services/core` — HTTP server on `127.0.0.1:4820` (`JARVIS_CORE_PORT`),
-  `GET /health`, graceful shutdown. Loopback binding is a hard security rule
-  until Fase 11.
-- `apps/desktop` — minimal Tauri 2 + React shell. Jarvis HUD visual (cyan
-  rings) fixed right, vertically centered. The webview has **no** fs/shell
-  capabilities (`src-tauri/capabilities/default.json` stays minimal).
-- `docs/adr/0001–0005`, `docs/security/threat-model.md`,
-  `docs/architecture/overview.md`, `docs/architecture/ui-design-notes.md`
-  (palette + rules from the user's HUD GIF reference).
+- `packages/project-sandbox` — `canonicalizeRoot`, `resolveContainedPath`,
+  ignore list, adversarial tests (traversal, symlink escape, NUL, missing).
+- `services/core` — `POST/GET /v1/project`, `POST /v1/tools/invoke`,
+  `GET /v1/tools`, `POST /v1/inspect`, `GET /v1/audit`. Tools:
+  `list_files`, `read_file`, `search_text`. In-memory store + audit.
+- `apps/desktop` — Select project (Tauri `dialog:allow-open`; browser path
+  fallback), show active project, inspect question → tool activity panel.
+  Capabilities remain minimal (no fs/shell for the webview).
+- Docs: `docs/security/sandbox-fase1.md` (guarantees + known limits).
+
+`POST /v1/inspect` is a **deterministic** list + optional search — not an LLM.
+Prompt 2 replaces it with Ollama + orchestrator.
 
 ## Decisions already made (do not relitigate)
 
@@ -56,6 +55,7 @@ What exists:
 Installed and working: Node 24, pnpm 11.18, Rust 1.97.1 stable via rustup,
 Ollama (no models pulled yet), full Xcode. Note: `cargo` lives in
 `~/.cargo/bin` — add it to PATH in shells that don't source the profile.
+Prefer Node 24 (`/opt/homebrew/opt/node@24/bin` or nvm) — pnpm 11 needs it.
 
 ## Commands
 
@@ -81,17 +81,12 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 - pnpm 11 blocks dependency build scripts by default; approvals live under
   `allowBuilds` in `pnpm-workspace.yaml`.
 
-## Next task: Fase 1 (Prompts 1 and 2 in the master plan §16)
+## Next task: Prompt 2 (still Fase 1)
 
-1. **Prompt 1 — project selection + read-only sandbox.** Native directory
-   picker, project record, path canonicalization (symlinks resolved,
-   containment checked), tools `list_files` / `read_file` / `search_text`
-   with Zod I/O + risk metadata + timeouts + audit logging, adversarial tests
-   (`../`, symlink escape, huge/binary/missing files). No write, no shell.
-2. **Prompt 2 — Ollama gateway.** Provider-agnostic `ModelProvider` contract,
-   streaming chat, tool calls routed through the orchestrator (model output
-   never executes tools directly), configurable model profiles, mock provider
-   for CI. Needs `ollama pull qwen3:8b` — **ask the user before pulling**.
+**Prompt 2 — Ollama gateway.** Provider-agnostic `ModelProvider` contract,
+streaming chat, tool calls routed through the orchestrator (model output
+never executes tools directly), configurable model profiles, mock provider
+for CI. Needs `ollama pull qwen3:8b` — **ask the user before pulling**.
 
 Acceptance for the phase (plan §14/§21): user picks a project, asks "¿Qué hace
 este proyecto?", Jarvis answers via the local LLM using real files and shows
