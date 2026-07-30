@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AuditEntry, ChatMessage, Project, Session } from '@jarvis/contracts';
 import { AuditEntrySchema } from '@jarvis/contracts';
+import type { BrainRuntime } from './brain/runtime.js';
+import { closeBrain } from './brain/runtime.js';
 
 const MAX_AUDIT_ENTRIES = 500;
 
@@ -15,9 +17,12 @@ const MAX_HISTORY_CHARS = 6_000;
 export interface CoreStore {
   project: Project | undefined;
   session: Session | undefined;
+  brain: BrainRuntime | undefined;
   audit: AuditEntry[];
   setProject(project: Project, session: Session): void;
   clearProject(): void;
+  setBrain(runtime: BrainRuntime): void;
+  clearBrain(): void;
   /**
    * Conversation turns for the active session. Only user and assistant text is
    * kept — tool calls and their results are evidence for one turn, not working
@@ -42,11 +47,13 @@ export function createCoreStore(): CoreStore {
   const state: {
     project: Project | undefined;
     session: Session | undefined;
+    brain: BrainRuntime | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
   } = {
     project: undefined,
     session: undefined,
+    brain: undefined,
     audit: [],
     history: [],
   };
@@ -56,7 +63,6 @@ export function createCoreStore(): CoreStore {
       state.history.splice(0, state.history.length - MAX_HISTORY_TURNS * 2);
     }
     let chars = state.history.reduce((sum, m) => sum + m.content.length, 0);
-    // Drop whole turns (user + assistant) so the roles stay paired.
     while (chars > MAX_HISTORY_CHARS && state.history.length > 2) {
       const dropped = state.history.splice(0, 2);
       chars -= dropped.reduce((sum, m) => sum + m.content.length, 0);
@@ -70,27 +76,51 @@ export function createCoreStore(): CoreStore {
     get session() {
       return state.session;
     },
+    get brain() {
+      return state.brain;
+    },
     get audit() {
       return state.audit;
     },
     setProject(project, session) {
+      closeBrain(state.brain);
+      state.brain = undefined;
       state.project = project;
       state.session = session;
-      // A new session starts with no working memory — never carry another
-      // project's conversation across.
       state.history = [];
     },
     clearProject() {
+      closeBrain(state.brain);
+      state.brain = undefined;
       state.project = undefined;
       state.session = undefined;
       state.history = [];
+    },
+    setBrain(runtime) {
+      if (state.brain && state.brain.store !== runtime.store) {
+        closeBrain(state.brain);
+      }
+      state.brain = runtime;
+      if (state.project) {
+        state.project = { ...state.project, brainPath: runtime.brainPath };
+      }
+    },
+    clearBrain() {
+      closeBrain(state.brain);
+      state.brain = undefined;
+      if (state.project?.brainPath !== undefined) {
+        state.project = {
+          id: state.project.id,
+          displayName: state.project.displayName,
+          rootPath: state.project.rootPath,
+          selectedAt: state.project.selectedAt,
+        };
+      }
     },
     chatHistory() {
       return [...state.history];
     },
     appendChatTurn(userMessage, assistantText) {
-      // Skip the whole turn when there is no reply (cancelled or errored), so
-      // history never holds an unanswered user message.
       if (assistantText.trim() === '') return;
       state.history.push({ role: 'user', content: userMessage });
       state.history.push({ role: 'assistant', content: assistantText });

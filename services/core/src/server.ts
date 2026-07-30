@@ -9,10 +9,13 @@ import { isSandboxError } from '@jarvis/project-sandbox';
 import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
 import { listAgentDefinitions, runTask } from './harness/index.js';
+import { openAndIndexBrain } from './brain/runtime.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
 import { createCoreStore, type CoreStore } from './store.js';
 import { invokeTool, listToolDeclarations } from './tools/registry.js';
+import { discoverBrainCandidates } from '@jarvis/brain-index';
+import { resolveContainedDirectory } from '@jarvis/project-sandbox';
 
 export interface CoreServerOptions {
   port: number;
@@ -211,6 +214,111 @@ async function handleRequest(
           return;
         }
         throw err;
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/brain/candidates') {
+      if (!store.project) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const candidates = await discoverBrainCandidates(store.project.rootPath);
+      sendJson(res, 200, { candidates });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/brain') {
+      if (!store.project) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      if (!store.brain) {
+        sendJson(res, 200, { status: 'none' });
+        return;
+      }
+      sendJson(res, 200, {
+        status: 'ready',
+        brainPath: store.brain.brainPath,
+        stats: store.brain.stats,
+        project: store.project,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/brain') {
+      if (!store.project || !store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = (await readJsonBody(req)) as { brainPath?: unknown };
+      if (typeof body.brainPath !== 'string' || body.brainPath.trim() === '') {
+        sendJson(res, 400, { error: 'brainPath_required' });
+        return;
+      }
+      const brainPath = body.brainPath.trim().replaceAll('\\', '/');
+      try {
+        await resolveContainedDirectory(
+          store.project.rootPath,
+          brainPath === '.' ? '.' : brainPath,
+        );
+        const runtime = await openAndIndexBrain(store.project, brainPath);
+        store.setBrain(runtime);
+        const audit = store.appendAudit({
+          sessionId: store.session.id,
+          actor: 'user',
+          category: 'project',
+          summary: `Brain indexed at ${brainPath}`,
+          data: { ...runtime.stats, ...runtime.lastPass },
+        });
+        sendJson(res, 200, {
+          project: store.project,
+          stats: runtime.stats,
+          pass: runtime.lastPass,
+          events: [
+            { type: 'brain.indexed', stats: runtime.stats },
+            { type: 'audit.logged', entry: audit },
+          ],
+        });
+      } catch (err: unknown) {
+        if (isSandboxError(err)) {
+          sendJson(res, 400, { error: err.code, message: err.message });
+          return;
+        }
+        const message = err instanceof Error ? err.message : 'brain_index_failed';
+        sendJson(res, 400, { error: 'brain_index_failed', message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/brain/reindex') {
+      if (!store.project || !store.session || !store.brain) {
+        sendJson(res, 409, { error: 'no_brain' });
+        return;
+      }
+      try {
+        const runtime = await openAndIndexBrain(store.project, store.brain.brainPath, {
+          reuse: store.brain.store,
+        });
+        store.setBrain(runtime);
+        const audit = store.appendAudit({
+          sessionId: store.session.id,
+          actor: 'user',
+          category: 'project',
+          summary: `Brain reindexed at ${runtime.brainPath}`,
+          data: { ...runtime.stats, ...runtime.lastPass },
+        });
+        sendJson(res, 200, {
+          stats: runtime.stats,
+          pass: runtime.lastPass,
+          events: [
+            { type: 'brain.indexed', stats: runtime.stats },
+            { type: 'audit.logged', entry: audit },
+          ],
+        });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'reindex_failed';
+        sendJson(res, 400, { error: 'reindex_failed', message });
       }
       return;
     }

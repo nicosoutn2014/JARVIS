@@ -1,5 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
-import type { JarvisEvent, PermissionRequest, Project } from '@jarvis/contracts';
+import type {
+  BrainCandidate,
+  BrainIndexStats,
+  JarvisEvent,
+  PermissionRequest,
+  Project,
+} from '@jarvis/contracts';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 
@@ -97,6 +103,9 @@ export function App(): React.JSX.Element {
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
   const [resolvingPermission, setResolvingPermission] = useState(false);
   const [turns, setTurns] = useState(0);
+  const [brainCandidates, setBrainCandidates] = useState<BrainCandidate[]>([]);
+  const [brainStats, setBrainStats] = useState<BrainIndexStats | null>(null);
+  const [brainPathInput, setBrainPathInput] = useState('');
   // Aborting the fetch closes the request; the core sees it and cancels the
   // model call and any running tool.
   const chatAbort = useRef<AbortController | null>(null);
@@ -154,12 +163,53 @@ export function App(): React.JSX.Element {
       setProject(body.project);
       setAnswer('');
       setActivity([]);
+      setBrainStats(null);
+      setBrainPathInput('');
+      const candRes = await fetch(`${CORE_BASE}/v1/brain/candidates`);
+      if (candRes.ok) {
+        const candBody = (await candRes.json()) as { candidates?: BrainCandidate[] };
+        setBrainCandidates(candBody.candidates ?? []);
+      } else {
+        setBrainCandidates([]);
+      }
     } catch {
       setError('Core unreachable — run `pnpm dev:core`');
     } finally {
       setBusy(false);
     }
   }, []);
+
+  const confirmBrain = useCallback(
+    async (brainPath: string) => {
+      if (!project) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch(`${CORE_BASE}/v1/brain`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ brainPath }),
+        });
+        const body = (await res.json()) as {
+          project?: Project;
+          stats?: BrainIndexStats;
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok || !body.stats) {
+          setError(body.message ?? body.error ?? 'Brain index failed');
+          return;
+        }
+        if (body.project) setProject(body.project);
+        setBrainStats(body.stats);
+      } catch {
+        setError('Core unreachable — run `pnpm dev:core`');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [project],
+  );
 
   const onPickProject = useCallback(async () => {
     try {
@@ -395,7 +445,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 3 — agent harness</p>
+          <p className="phase">Fase 4 — Obsidian brain index</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -473,6 +523,63 @@ export function App(): React.JSX.Element {
             <p className="muted">No project selected</p>
           )}
         </section>
+
+        {project && (
+          <section className="panel" aria-label="Brain">
+            <h2 className="panel-title">Brain (Obsidian)</h2>
+            {brainStats ? (
+              <p className="muted">
+                Indexed <code>{brainStats.brainPath}</code> · {brainStats.noteCount} notes ·{' '}
+                {brainStats.edgeCount} edges · {brainStats.brokenLinkCount} broken ·{' '}
+                {brainStats.orphanCount} orphans
+              </p>
+            ) : (
+              <p className="muted">Confirm which folder is the knowledge brain for this project.</p>
+            )}
+            {brainCandidates.length > 0 && (
+              <ul className="activity">
+                {brainCandidates.map((c) => (
+                  <li key={c.path}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        void confirmBrain(c.path);
+                      }}
+                    >
+                      Use {c.path}
+                    </button>
+                    <span className="muted">
+                      {' '}
+                      {c.reason}
+                      {c.hasObsidian ? ' · .obsidian' : ''}
+                      {c.noteCount !== undefined ? ` · ~${c.noteCount} md` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="row">
+              <input
+                className="path-input"
+                type="text"
+                placeholder="relative/path (or . for project root)"
+                value={brainPathInput}
+                onChange={(e) => setBrainPathInput(e.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                disabled={busy || brainPathInput.trim() === ''}
+                onClick={() => {
+                  void confirmBrain(brainPathInput.trim());
+                }}
+              >
+                Index path
+              </button>
+            </div>
+          </section>
+        )}
 
         <section className="panel" aria-label="Chat">
           <div className="row row-between">

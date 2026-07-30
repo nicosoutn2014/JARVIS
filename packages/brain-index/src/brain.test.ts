@@ -1,0 +1,113 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { discoverBrainCandidates } from './discover.js';
+import { indexBrain } from './index-brain.js';
+import { parseMarkdownNote } from './parse.js';
+import { resolveLinkTarget } from './resolve.js';
+import { BrainStore } from './store.js';
+
+const vaultRoot = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'fixtures',
+  'vault',
+);
+
+describe('parseMarkdownNote', () => {
+  it('extracts frontmatter, tags, headings, wikilinks, embeds, markdown links', async () => {
+    const raw = await readFile(path.join(vaultRoot, 'Home.md'), 'utf8');
+    const note = parseMarkdownNote('Home.md', raw);
+    expect(note.title).toBe('Home');
+    expect(note.aliases).toContain('Start');
+    expect(note.tags).toEqual(expect.arrayContaining(['hub', 'index', 'project']));
+    expect(note.links.some((l) => l.target === 'Architecture' && l.type === 'wikilink')).toBe(true);
+    expect(note.links.some((l) => l.target === 'Coding Notes' && l.alias === 'coding')).toBe(true);
+    expect(note.links.some((l) => l.target === 'Diagram' && l.type === 'embed')).toBe(true);
+    expect(note.links.some((l) => l.target === 'folder/Deep.md' && l.heading === 'section')).toBe(
+      true,
+    );
+    expect(note.links.some((l) => l.target === 'Missing Note')).toBe(true);
+  });
+});
+
+describe('resolveLinkTarget', () => {
+  const notes = [
+    { id: 'Home.md', path: 'Home.md', title: 'Home', aliases: ['Start'] },
+    { id: 'Architecture.md', path: 'Architecture.md', title: 'Architecture', aliases: ['arch'] },
+    { id: 'Ambiguous.md', path: 'Ambiguous.md', title: 'Ambiguous', aliases: [] },
+    { id: 'dup/Ambiguous.md', path: 'dup/Ambiguous.md', title: 'Ambiguous', aliases: [] },
+    { id: 'folder/Deep.md', path: 'folder/Deep.md', title: 'Deep', aliases: [] },
+  ];
+
+  it('resolves exact title, alias, and relative path', () => {
+    expect(resolveLinkTarget('Architecture', 'Home.md', notes).targetId).toBe('Architecture.md');
+    expect(resolveLinkTarget('Start', 'Home.md', notes).targetId).toBe('Home.md');
+    expect(resolveLinkTarget('Deep.md', 'folder/x.md', notes).targetId).toBe('folder/Deep.md');
+    expect(resolveLinkTarget('../Architecture.md', 'folder/Deep.md', notes).targetId).toBe(
+      'Architecture.md',
+    );
+  });
+
+  it('marks duplicate titles as ambiguous', () => {
+    const r = resolveLinkTarget('Ambiguous', 'Home.md', notes);
+    expect(r.ambiguous).toBe(true);
+    expect(r.broken).toBe(true);
+    expect(r.targetId).toBeNull();
+    expect(r.candidates).toHaveLength(2);
+  });
+
+  it('marks missing targets broken', () => {
+    const r = resolveLinkTarget('Missing Note', 'Home.md', notes);
+    expect(r.broken).toBe(true);
+    expect(r.targetId).toBeNull();
+  });
+});
+
+describe('discoverBrainCandidates', () => {
+  it('finds the fixture vault via .obsidian', async () => {
+    const project = path.join(vaultRoot, '..');
+    const candidates = await discoverBrainCandidates(project);
+    expect(candidates.some((c) => c.path === 'vault' && c.hasObsidian)).toBe(true);
+  });
+});
+
+describe('indexBrain + queries', () => {
+  it('indexes incrementally, finds neighbors, path, search, broken and orphans', async () => {
+    const project = path.join(vaultRoot, '..');
+    const store = BrainStore.openMemory();
+    const first = await indexBrain({
+      projectRoot: project,
+      brainPath: 'vault',
+      store,
+    });
+    expect(first.stats.noteCount).toBeGreaterThanOrEqual(9);
+    expect(first.stats.brokenLinkCount).toBeGreaterThanOrEqual(1);
+    expect(first.updatedNotes).toBeGreaterThan(0);
+
+    const second = await indexBrain({
+      projectRoot: project,
+      brainPath: 'vault',
+      store,
+    });
+    expect(second.skippedNotes).toBeGreaterThan(0);
+    expect(second.updatedNotes).toBe(0);
+
+    const home = store.getNode('Home.md');
+    expect(home?.title).toBe('Home');
+    const neigh = store.neighbors('Home.md');
+    expect(neigh.outbound.length).toBeGreaterThan(0);
+
+    const pathIds = store.shortestPath('Home.md', 'Cycle B.md');
+    expect(pathIds).toEqual(expect.arrayContaining(['Home.md', 'Cycle A.md', 'Cycle B.md']));
+
+    const hits = store.search('unicode');
+    expect(hits.some((n) => n.path === 'Architecture.md')).toBe(true);
+
+    const orphan = store.getNode('Orphan Solo.md');
+    expect(orphan?.status).toBe('orphan');
+
+    store.close();
+  });
+});

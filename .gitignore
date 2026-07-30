@@ -27,3 +27,6 @@ coverage/
 
 # Benchmark output (local measurements, machine-specific)
 benchmark-results.json
+
+# Per-project Jarvis state (brain index, etc.) — never committed
+.jarvis/

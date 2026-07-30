@@ -53,6 +53,39 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
     },
     required: ['argv'],
   },
+  brain_query: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Note path, title, or id within the brain' },
+      includeBody: { type: 'boolean' },
+      maxBodyChars: { type: 'integer' },
+    },
+    required: ['query'],
+  },
+  brain_neighbors: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Note path, title, or id' },
+    },
+    required: ['query'],
+  },
+  brain_path: {
+    type: 'object',
+    properties: {
+      from: { type: 'string' },
+      to: { type: 'string' },
+      maxDepth: { type: 'integer' },
+    },
+    required: ['from', 'to'],
+  },
+  brain_search: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Full-text query over the brain index' },
+      limit: { type: 'integer' },
+    },
+    required: ['query'],
+  },
 };
 
 export function modelToolDefinitions(

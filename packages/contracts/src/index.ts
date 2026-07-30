@@ -7,3 +7,4 @@ export * from './event.js';
 export * from './model.js';
 export * from './tts.js';
 export * from './agent.js';
+export * from './brain.js';

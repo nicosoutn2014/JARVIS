@@ -9,6 +9,8 @@ export interface ToolContext {
   store: CoreStore;
   /** Soft abort signal for timeouts/cancellation. */
   signal: AbortSignal;
+  /** Optional event sink (e.g. brain.node.read during tool execution). */
+  onEvent?: (event: JarvisEvent) => void;
 }
 
 export interface RegisteredTool<TIn extends z.ZodType, TOut extends z.ZodType> {

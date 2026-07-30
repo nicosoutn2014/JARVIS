@@ -1,0 +1,399 @@
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { BrainEdge, BrainIndexStats, BrainNode } from '@jarvis/contracts';
+import { BrainEdgeSchema, BrainIndexStatsSchema, BrainNodeSchema } from '@jarvis/contracts';
+
+export interface StoredNoteRow {
+  id: string;
+  path: string;
+  title: string;
+  aliasesJson: string;
+  tagsJson: string;
+  headingsJson: string;
+  mtimeMs: number;
+  size: number;
+  contentHash: string;
+  bodyText: string;
+  updatedAt: string;
+  orphan: number;
+}
+
+export interface StoredEdgeRow {
+  sourceId: string;
+  targetId: string | null;
+  targetRef: string;
+  type: string;
+  heading: string | null;
+  weight: number;
+  broken: number;
+  ambiguous: number;
+}
+
+/**
+ * SQLite-backed brain index. Lives under `.jarvis/` — never inside the vault
+ * Markdown tree. FTS5 for full-text search; graph tables for neighbors/path.
+ */
+export class BrainStore {
+  readonly db: DatabaseSync;
+  readonly indexPath: string;
+
+  private constructor(db: DatabaseSync, indexPath: string) {
+    this.db = db;
+    this.indexPath = indexPath;
+  }
+
+  static async open(projectRoot: string): Promise<BrainStore> {
+    const jarvisDir = path.join(projectRoot, '.jarvis');
+    await mkdir(jarvisDir, { recursive: true });
+    const indexPath = path.join(jarvisDir, 'brain-index.sqlite');
+    const db = new DatabaseSync(indexPath);
+    const store = new BrainStore(db, indexPath);
+    store.migrate();
+    return store;
+  }
+
+  static openMemory(): BrainStore {
+    const db = new DatabaseSync(':memory:');
+    const store = new BrainStore(db, ':memory:');
+    store.migrate();
+    return store;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  migrate(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        aliases_json TEXT NOT NULL,
+        tags_json TEXT NOT NULL,
+        headings_json TEXT NOT NULL,
+        mtime_ms INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        orphan INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id TEXT NOT NULL,
+        target_id TEXT,
+        target_ref TEXT NOT NULL,
+        type TEXT NOT NULL,
+        heading TEXT,
+        weight REAL NOT NULL DEFAULT 1,
+        broken INTEGER NOT NULL DEFAULT 0,
+        ambiguous INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS edges_source ON edges(source_id);
+      CREATE INDEX IF NOT EXISTS edges_target ON edges(target_id);
+      CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+        path,
+        title,
+        body,
+        tags,
+        tokenize = 'unicode61'
+      );
+    `);
+  }
+
+  getMeta(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as
+      { value: string } | undefined;
+    return row?.value;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare(
+        'INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run(key, value);
+  }
+
+  listNoteHashes(): Map<string, { contentHash: string; mtimeMs: number }> {
+    const rows = this.db
+      .prepare('SELECT id, content_hash AS contentHash, mtime_ms AS mtimeMs FROM notes')
+      .all() as Array<{ id: string; contentHash: string; mtimeMs: number }>;
+    return new Map(rows.map((r) => [r.id, { contentHash: r.contentHash, mtimeMs: r.mtimeMs }]));
+  }
+
+  deleteNotesNotIn(ids: Set<string>): void {
+    const existing = this.db.prepare('SELECT id FROM notes').all() as Array<{ id: string }>;
+    const del = this.db.prepare('DELETE FROM notes WHERE id = ?');
+    const delFts = this.db.prepare('DELETE FROM notes_fts WHERE path = ?');
+    for (const row of existing) {
+      if (!ids.has(row.id)) {
+        del.run(row.id);
+        delFts.run(row.id);
+      }
+    }
+  }
+
+  upsertNote(row: StoredNoteRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO notes(
+          id, path, title, aliases_json, tags_json, headings_json,
+          mtime_ms, size, content_hash, body_text, updated_at, orphan
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          path=excluded.path,
+          title=excluded.title,
+          aliases_json=excluded.aliases_json,
+          tags_json=excluded.tags_json,
+          headings_json=excluded.headings_json,
+          mtime_ms=excluded.mtime_ms,
+          size=excluded.size,
+          content_hash=excluded.content_hash,
+          body_text=excluded.body_text,
+          updated_at=excluded.updated_at,
+          orphan=excluded.orphan`,
+      )
+      .run(
+        row.id,
+        row.path,
+        row.title,
+        row.aliasesJson,
+        row.tagsJson,
+        row.headingsJson,
+        row.mtimeMs,
+        row.size,
+        row.contentHash,
+        row.bodyText,
+        row.updatedAt,
+        row.orphan,
+      );
+
+    this.db.prepare('DELETE FROM notes_fts WHERE path = ?').run(row.id);
+    const tags = JSON.parse(row.tagsJson) as string[];
+    this.db
+      .prepare('INSERT INTO notes_fts(path, title, body, tags) VALUES(?,?,?,?)')
+      .run(row.id, row.title, row.bodyText, tags.join(' '));
+  }
+
+  replaceEdges(rows: StoredEdgeRow[]): void {
+    this.db.exec('DELETE FROM edges');
+    const ins = this.db.prepare(
+      `INSERT INTO edges(source_id, target_id, target_ref, type, heading, weight, broken, ambiguous)
+       VALUES(?,?,?,?,?,?,?,?)`,
+    );
+    for (const r of rows) {
+      ins.run(
+        r.sourceId,
+        r.targetId,
+        r.targetRef,
+        r.type,
+        r.heading,
+        r.weight,
+        r.broken,
+        r.ambiguous,
+      );
+    }
+  }
+
+  setOrphans(orphanIds: Set<string>): void {
+    this.db.exec('UPDATE notes SET orphan = 0');
+    const upd = this.db.prepare('UPDATE notes SET orphan = 1 WHERE id = ?');
+    for (const id of orphanIds) upd.run(id);
+  }
+
+  listIdentities(): Array<{ id: string; path: string; title: string; aliases: string[] }> {
+    const rows = this.db
+      .prepare('SELECT id, path, title, aliases_json AS aliasesJson FROM notes')
+      .all() as Array<{ id: string; path: string; title: string; aliasesJson: string }>;
+    return rows.map((r) => ({
+      id: r.id,
+      path: r.path,
+      title: r.title,
+      aliases: JSON.parse(r.aliasesJson) as string[],
+    }));
+  }
+
+  getNode(idOrTitleOrPath: string): BrainNode | undefined {
+    const byIdOrPath = asSqliteRow(
+      this.db
+        .prepare('SELECT * FROM notes WHERE id = ? OR path = ?')
+        .get(idOrTitleOrPath, idOrTitleOrPath),
+    );
+    const row =
+      byIdOrPath ??
+      asSqliteRow(
+        this.db.prepare('SELECT * FROM notes WHERE title = ? COLLATE NOCASE').get(idOrTitleOrPath),
+      );
+    if (!row) return undefined;
+    return this.rowToNode(row);
+  }
+
+  neighbors(nodeId: string): { outbound: BrainEdge[]; inbound: BrainEdge[] } {
+    const outRows = this.db.prepare('SELECT * FROM edges WHERE source_id = ?').all(nodeId) as Array<
+      Record<string, unknown>
+    >;
+    const inRows = this.db.prepare('SELECT * FROM edges WHERE target_id = ?').all(nodeId) as Array<
+      Record<string, unknown>
+    >;
+    return {
+      outbound: outRows.map((r) => this.rowToEdge(r)),
+      inbound: inRows.map((r) => this.rowToEdge(r)),
+    };
+  }
+
+  search(query: string, limit = 20): BrainNode[] {
+    const q = query.trim();
+    if (q === '') return [];
+    // Escape FTS5 special chars lightly by quoting the whole query as a phrase
+    // when it contains spaces; otherwise pass as a prefix-friendly token.
+    const match = q.includes(' ') ? `"${q.replaceAll('"', '""')}"` : `${q}*`;
+    let rows: Array<{ path: string }>;
+    try {
+      rows = this.db
+        .prepare(`SELECT path FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?`)
+        .all(match, limit) as Array<{ path: string }>;
+    } catch {
+      rows = this.db
+        .prepare(`SELECT path FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?`)
+        .all(`"${q.replaceAll('"', '""')}"`, limit) as Array<{ path: string }>;
+    }
+    const nodes: BrainNode[] = [];
+    for (const r of rows) {
+      const n = this.getNode(r.path);
+      if (n) nodes.push(n);
+    }
+    return nodes;
+  }
+
+  /**
+   * Unweighted BFS shortest path between two notes (via non-broken edges).
+   */
+  shortestPath(fromId: string, toId: string, maxDepth = 12): string[] | null {
+    if (fromId === toId) return [fromId];
+    const adj = new Map<string, string[]>();
+    const edges = this.db
+      .prepare(
+        'SELECT source_id AS s, target_id AS t FROM edges WHERE broken = 0 AND target_id IS NOT NULL',
+      )
+      .all() as Array<{ s: string; t: string }>;
+    for (const e of edges) {
+      const list = adj.get(e.s) ?? [];
+      list.push(e.t);
+      adj.set(e.s, list);
+      // treat graph as undirected for path finding in a knowledge brain
+      const back = adj.get(e.t) ?? [];
+      back.push(e.s);
+      adj.set(e.t, back);
+    }
+    const prev = new Map<string, string | null>();
+    const queue = [fromId];
+    prev.set(fromId, null);
+    let depth = 0;
+    let layerSize = 1;
+    while (queue.length > 0 && depth <= maxDepth) {
+      const id = queue.shift()!;
+      layerSize -= 1;
+      for (const n of adj.get(id) ?? []) {
+        if (prev.has(n)) continue;
+        prev.set(n, id);
+        if (n === toId) {
+          const pathIds: string[] = [];
+          let cur: string | null = toId;
+          while (cur !== null) {
+            pathIds.push(cur);
+            cur = prev.get(cur) ?? null;
+          }
+          return pathIds.reverse();
+        }
+        queue.push(n);
+      }
+      if (layerSize === 0) {
+        depth += 1;
+        layerSize = queue.length;
+      }
+    }
+    return null;
+  }
+
+  stats(brainPath: string): BrainIndexStats {
+    const noteCount = (this.db.prepare('SELECT COUNT(*) AS c FROM notes').get() as { c: number }).c;
+    const edgeCount = (this.db.prepare('SELECT COUNT(*) AS c FROM edges').get() as { c: number }).c;
+    const brokenLinkCount = (
+      this.db.prepare('SELECT COUNT(*) AS c FROM edges WHERE broken = 1').get() as { c: number }
+    ).c;
+    const orphanCount = (
+      this.db.prepare('SELECT COUNT(*) AS c FROM notes WHERE orphan = 1').get() as { c: number }
+    ).c;
+    const indexedAt = this.getMeta('indexedAt') ?? new Date().toISOString();
+    return BrainIndexStatsSchema.parse({
+      brainPath,
+      noteCount,
+      edgeCount,
+      brokenLinkCount,
+      orphanCount,
+      indexedAt,
+      indexPath: this.indexPath,
+    });
+  }
+
+  private rowToNode(row: Record<string, unknown>): BrainNode {
+    const id = String(row['id']);
+    const inbound = (
+      this.db
+        .prepare('SELECT COUNT(*) AS c FROM edges WHERE target_id = ? AND broken = 0')
+        .get(id) as { c: number }
+    ).c;
+    const outbound = (
+      this.db.prepare('SELECT COUNT(*) AS c FROM edges WHERE source_id = ?').get(id) as {
+        c: number;
+      }
+    ).c;
+    const orphan = Number(row['orphan']) === 1;
+    return BrainNodeSchema.parse({
+      id,
+      path: String(row['path']),
+      title: String(row['title']),
+      tags: JSON.parse(String(row['tags_json'])) as string[],
+      aliases: JSON.parse(String(row['aliases_json'])) as string[],
+      headings: JSON.parse(String(row['headings_json'])) as string[],
+      degree: inbound + outbound,
+      updatedAt: String(row['updated_at']),
+      status: orphan ? 'orphan' : 'normal',
+    });
+  }
+
+  private rowToEdge(row: Record<string, unknown>): BrainEdge {
+    const targetRaw = row['target_id'];
+    const headingRaw = row['heading'];
+    const target =
+      targetRaw === null || targetRaw === undefined
+        ? null
+        : typeof targetRaw === 'string' || typeof targetRaw === 'number'
+          ? String(targetRaw)
+          : null;
+    return BrainEdgeSchema.parse({
+      source: String(row['source_id']),
+      target,
+      targetRef: String(row['target_ref']),
+      type: row['type'],
+      ...(typeof headingRaw === 'string' && headingRaw !== '' ? { heading: headingRaw } : {}),
+      weight: Number(row['weight'] ?? 1),
+      broken: Number(row['broken']) === 1,
+      ambiguous: Number(row['ambiguous']) === 1,
+    });
+  }
+}
+
+function asSqliteRow(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'object') return value as Record<string, unknown>;
+  return undefined;
+}

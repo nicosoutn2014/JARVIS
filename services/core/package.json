@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@jarvis/contracts": "workspace:*",
+    "@jarvis/brain-index": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
     "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",

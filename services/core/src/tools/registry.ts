@@ -10,13 +10,24 @@ import { readFileTool } from './read-file.js';
 import { searchTextTool } from './search-text.js';
 import { writePatchTool, previewWritePatch } from './write-patch.js';
 import { runCommandTool, previewRunCommand } from './run-command.js';
+import { brainQueryTool } from './brain-query.js';
+import { brainNeighborsTool } from './brain-neighbors.js';
+import { brainPathTool } from './brain-path.js';
+import { brainSearchTool } from './brain-search.js';
 import type { AnyRegisteredTool, ToolInvokeResult } from './types.js';
 
 export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
-  [listFilesTool, readFileTool, searchTextTool, writePatchTool, runCommandTool].map((t) => [
-    t.declaration.name,
-    t,
-  ]),
+  [
+    listFilesTool,
+    readFileTool,
+    searchTextTool,
+    writePatchTool,
+    runCommandTool,
+    brainQueryTool,
+    brainNeighborsTool,
+    brainPathTool,
+    brainSearchTool,
+  ].map((t) => [t.declaration.name, t]),
 );
 
 function truncateOutput(
@@ -276,6 +287,7 @@ export async function invokeTool(options: {
         sessionId,
         store,
         signal: controller.signal,
+        ...(options.onEvent !== undefined ? { onEvent: options.onEvent } : {}),
       }),
       new Promise<never>((_, reject) => {
         controller.signal.addEventListener('abort', () => {

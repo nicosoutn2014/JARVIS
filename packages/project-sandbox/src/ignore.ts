@@ -13,6 +13,7 @@ export const DEFAULT_IGNORE_DIRS: ReadonlySet<string> = new Set([
   '__pycache__',
   '.next',
   '.turbo',
+  '.jarvis',
 ]);
 
 export function shouldIgnoreDir(

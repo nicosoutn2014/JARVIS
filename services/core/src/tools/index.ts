@@ -13,5 +13,9 @@ export {
   previewWritePatch,
 } from './write-patch.js';
 export { runCommandTool, RunCommandInputSchema, RunCommandOutputSchema } from './run-command.js';
+export { brainQueryTool } from './brain-query.js';
+export { brainNeighborsTool } from './brain-neighbors.js';
+export { brainPathTool } from './brain-path.js';
+export { brainSearchTool } from './brain-search.js';
 export { invokeTool, listToolDeclarations, toolRegistry } from './registry.js';
 export type { ToolInvokeResult, ToolContext, AnyRegisteredTool } from './types.js';

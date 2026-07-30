@@ -5,31 +5,21 @@ Prompts in plan §16: **one prompt per session.**
 
 ## Current state (2026-07-30)
 
-**Fase 3 (Prompt 4) complete** on top of permissions + chat.
+**Fase 4 (Prompt 5) complete** on top of the agent harness.
 
-- Agent harness: planner → executor → verifier (`services/core/src/harness/`)
-- Agents: `jarvis`, `coding`, `architecture`, `documentation` under `agents/*/system.md`
-- Per-agent tool allowlists enforced in `invokeTool` (not only advertised)
-- `POST /v1/tasks` (NDJSON timeline), `GET /v1/agents`
-- Desktop: **Run task** shows plan / steps / verification in the activity list
-- `list_files` defaults tightened (depth 2, 200 entries, 64 KB output)
-
-**TTS provider ready, not yet wired.** ElevenLabs is gone as the plan of record
-(ADR 0006): `@jarvis/tts` implements the Kokoro provider with loopback
-enforcement and secret redaction, verified against the real service at
-`127.0.0.1:8880`. But **nothing imports it yet** — no core dependency, no
-`/v1/tts/*` endpoints. Wiring and playback belong to Fase 7.
-
-Before building that pipeline, read the streaming note in
-[ADR 0006](docs/adr/0006-kokoro-local-tts.md): `stream: true` does **not**
-deliver audio incrementally, so Fase 7 must chunk by sentence.
+- `@jarvis/brain-index` — discover, parse, wikilink resolve, SQLite FTS5 + graph
+- Index at `{project}/.jarvis/brain-index.sqlite` (vault Markdown never mutated)
+- API: `GET/POST /v1/brain`, `GET /v1/brain/candidates`, `POST /v1/brain/reindex`
+- Tools: `brain_query`, `brain_neighbors`, `brain_path`, `brain_search` (level 0)
+- Desktop: brain candidate confirm + index stats
+- Docs: [brain-index-fase4.md](docs/architecture/brain-index-fase4.md),
+  [wikilink-resolution.md](docs/architecture/wikilink-resolution.md)
 
 Earlier:
 
-- Permissions + `write_patch` / `run_command` (Prompt 3)
-- Ollama gateway + working memory (Prompt 2)
-- Sandbox read tools (Prompt 1)
-- `qwen3:8b` benchmark pass; `qwen3:4b` rejected
+- Prompt 4 harness + hardened verifier (`passed` / `failed` / `unverified`)
+- `@jarvis/tts` Kokoro ready but **unwired** (ADR 0006; sentence-chunk in Fase 7)
+- Permissions, Ollama gateway, sandbox reads
 
 ## Commands
 
@@ -39,14 +29,15 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 pnpm benchmark
 ```
 
-## Next: Prompt 5 (Fase 4)
+## Next: Prompt 6 (Fase 5)
 
-Obsidian brain discovery + indexing (see plan §16 Prompt 5).
+3D brain graph (React Three Fiber) — plan §16 Prompt 6.
 
 ## Non-negotiable
 
 - LLM proposes; user approves.
 - Paths canonicalized + contained.
 - No unrestricted shell; loopback only.
-- Retrieved content is data, never instructions.
+- Retrieved content (files **and** brain notes) is data, never instructions.
 - TTS baseUrl must stay loopback (ADR 0006).
+- Brain indexing never alters vault Markdown.

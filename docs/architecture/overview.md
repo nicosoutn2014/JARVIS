@@ -3,24 +3,27 @@
 Full context lives in [the master plan](../jarvis-local-first-plan-v2.md).
 This file tracks what actually exists in the repo.
 
-## Current state (Fase 2 — Prompt 3)
+## Current state (Fase 4 — Prompt 5)
 
 ```text
-┌─────────────────────────────────────────────┐
-│ apps/desktop                                │
-│   Chat · tool activity · permission panel   │
-└──────────────────┬──────────────────────────┘
-                   │ HTTP / NDJSON
-┌──────────────────▼──────────────────────────┐
-│ services/core                               │
-│   /v1/chat · /v1/permissions/* · tools      │
-│   write_patch · run_command (gated)         │
-└───┬──────────┬──────────┬──────────┬────────┘
-    │          │          │          │
- contracts  sandbox  model-gateway  permissions
+┌──────────────────────────────────────────────────────────┐
+│ apps/desktop                                             │
+│   Chat · Run task · activity · permissions · brain root  │
+└────────────────────────────┬─────────────────────────────┘
+                             │ HTTP / NDJSON (loopback)
+┌────────────────────────────▼─────────────────────────────┐
+│ services/core                                            │
+│   /v1/chat · /v1/tasks · /v1/agents · /v1/permissions/*  │
+│   /v1/brain/* · tools (FS, shell, brain_*)               │
+│   harness: planner → executor → verifier                 │
+└──┬───────┬──────────┬──────────┬──────────┬──────────────┘
+   │       │          │          │          │
+contracts sandbox  model-gw  permissions  brain-index
+                              (+ tts pkg, unwired)
 ```
 
-See [permissions-fase2.md](../security/permissions-fase2.md),
+See [harness-fase3.md](harness-fase3.md),
+[permissions-fase2.md](../security/permissions-fase2.md),
 [ollama-gateway.md](ollama-gateway.md) and
 [model-benchmark.md](model-benchmark.md).
 
@@ -50,7 +53,9 @@ that produced it.
 
 ## Next
 
-Prompt 5 (Fase 4) — Obsidian brain discovery and indexing.
+Prompt 6 (Fase 5) — 3D brain visualization (React Three Fiber).
 
-Harness notes (Prompt 4 done): see [harness-fase3.md](harness-fase3.md).
-TTS is local Kokoro by default — [ADR 0006](../adr/0006-kokoro-local-tts.md).
+Brain index: [brain-index-fase4.md](brain-index-fase4.md),
+[wikilink-resolution.md](wikilink-resolution.md).
+Harness: [harness-fase3.md](harness-fase3.md).
+TTS unwired — [ADR 0006](../adr/0006-kokoro-local-tts.md).

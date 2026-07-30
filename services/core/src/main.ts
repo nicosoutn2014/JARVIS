@@ -1,12 +1,24 @@
 import { startCoreServer } from './server.js';
+import { announceExperimentalDeps } from './warnings.js';
 
 const DEFAULT_PORT = 4820;
+/** node:sqlite (brain index) needs Node 22+; the repo targets 24. */
+const MIN_NODE_MAJOR = 22;
 
 async function main(): Promise<void> {
+  const major = Number(process.versions.node.split('.')[0]);
+  if (Number.isInteger(major) && major < MIN_NODE_MAJOR) {
+    throw new Error(
+      `Jarvis Core needs Node ${String(MIN_NODE_MAJOR)}+ for node:sqlite, got ${process.versions.node}`,
+    );
+  }
+
   const port = Number(process.env['JARVIS_CORE_PORT'] ?? DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid JARVIS_CORE_PORT: ${process.env['JARVIS_CORE_PORT']}`);
   }
+
+  announceExperimentalDeps();
 
   const core = await startCoreServer({ port });
   console.log(`[core] listening on http://127.0.0.1:${core.port}`);

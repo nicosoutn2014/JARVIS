@@ -7,12 +7,21 @@ import { AgentDefinitionSchema, type AgentDefinition } from '@jarvis/contracts';
  * Only Jarvis (orchestrator) may select and run these agents. Agents have no
  * delegation tools — recursive agent-to-agent calls are impossible by design.
  */
+const BRAIN_TOOLS = ['brain_query', 'brain_neighbors', 'brain_path', 'brain_search'] as const;
+
 const DEFINITIONS: AgentDefinition[] = [
   AgentDefinitionSchema.parse({
     id: 'jarvis',
     purpose: 'User-facing orchestrator: chat, plan, and delegate to specialist agents.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', 'run_command'],
+    allowedTools: [
+      'list_files',
+      'read_file',
+      'search_text',
+      'write_patch',
+      'run_command',
+      ...BRAIN_TOOLS,
+    ],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),
@@ -20,7 +29,14 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'coding',
     purpose: 'Implement and modify code inside the active project.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', 'run_command'],
+    allowedTools: [
+      'list_files',
+      'read_file',
+      'search_text',
+      'write_patch',
+      'run_command',
+      ...BRAIN_TOOLS,
+    ],
     maxSteps: 10,
     timeoutMs: 240_000,
   }),
@@ -28,7 +44,7 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'architecture',
     purpose: 'Read-only architectural analysis of the active project.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text'],
+    allowedTools: ['list_files', 'read_file', 'search_text', ...BRAIN_TOOLS],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),
@@ -36,7 +52,7 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'documentation',
     purpose: 'Draft or update project documentation.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch'],
+    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', ...BRAIN_TOOLS],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),

@@ -5,6 +5,7 @@ import { ToolCallSchema, ToolResultSchema } from './tool.js';
 import { PermissionRequestSchema, PermissionReceiptSchema } from './permission.js';
 import { AuditEntrySchema } from './audit.js';
 import { TaskPlanSchema, VerificationResultSchema } from './agent.js';
+import { BrainIndexStatsSchema, BrainNodeSchema } from './brain.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -33,6 +34,9 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
     ok: z.boolean(),
   }),
   z.object({ type: z.literal('verification.completed'), result: VerificationResultSchema }),
+  z.object({ type: z.literal('brain.indexed'), stats: BrainIndexStatsSchema }),
+  z.object({ type: z.literal('brain.invalidated'), reason: z.string().min(1) }),
+  z.object({ type: z.literal('brain.node.read'), node: BrainNodeSchema }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;
