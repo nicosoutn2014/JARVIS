@@ -1,11 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
-import type {
-  BrainCandidate,
-  BrainIndexStats,
-  JarvisEvent,
-  PermissionRequest,
-  Project,
-} from '@jarvis/contracts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { JarvisEvent, PermissionRequest, Project } from '@jarvis/contracts';
+import { BrainGraphView, type BrainMountStatus } from './brain/BrainGraphView.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 
@@ -103,9 +98,10 @@ export function App(): React.JSX.Element {
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
   const [resolvingPermission, setResolvingPermission] = useState(false);
   const [turns, setTurns] = useState(0);
-  const [brainCandidates, setBrainCandidates] = useState<BrainCandidate[]>([]);
-  const [brainStats, setBrainStats] = useState<BrainIndexStats | null>(null);
-  const [brainPathInput, setBrainPathInput] = useState('');
+  const [brainStatus, setBrainStatus] = useState<BrainMountStatus>('none');
+  const [brainPath, setBrainPath] = useState<string | undefined>(undefined);
+  const [ambiguousCandidates, setAmbiguousCandidates] = useState<string[]>([]);
+  const [highlightedIds, setHighlightedIds] = useState<string[]>([]);
   // Aborting the fetch closes the request; the core sees it and cancels the
   // model call and any running tool.
   const chatAbort = useRef<AbortController | null>(null);
@@ -153,6 +149,11 @@ export function App(): React.JSX.Element {
       });
       const body = (await res.json()) as {
         project?: Project;
+        brain?: {
+          status: BrainMountStatus;
+          brainPath?: string;
+          candidates?: string[];
+        };
         error?: string;
         message?: string;
       };
@@ -163,15 +164,11 @@ export function App(): React.JSX.Element {
       setProject(body.project);
       setAnswer('');
       setActivity([]);
-      setBrainStats(null);
-      setBrainPathInput('');
-      const candRes = await fetch(`${CORE_BASE}/v1/brain/candidates`);
-      if (candRes.ok) {
-        const candBody = (await candRes.json()) as { candidates?: BrainCandidate[] };
-        setBrainCandidates(candBody.candidates ?? []);
-      } else {
-        setBrainCandidates([]);
-      }
+      setHighlightedIds([]);
+      const brain = body.brain ?? { status: 'none' as const };
+      setBrainStatus(brain.status);
+      setBrainPath(brain.brainPath);
+      setAmbiguousCandidates(brain.candidates ?? []);
     } catch {
       setError('Core unreachable — run `pnpm dev:core`');
     } finally {
@@ -180,7 +177,7 @@ export function App(): React.JSX.Element {
   }, []);
 
   const confirmBrain = useCallback(
-    async (brainPath: string) => {
+    async (nextPath: string) => {
       if (!project) return;
       setBusy(true);
       setError(null);
@@ -188,11 +185,11 @@ export function App(): React.JSX.Element {
         const res = await fetch(`${CORE_BASE}/v1/brain`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ brainPath }),
+          body: JSON.stringify({ brainPath: nextPath }),
         });
         const body = (await res.json()) as {
           project?: Project;
-          stats?: BrainIndexStats;
+          stats?: { brainPath: string };
           error?: string;
           message?: string;
         };
@@ -201,7 +198,9 @@ export function App(): React.JSX.Element {
           return;
         }
         if (body.project) setProject(body.project);
-        setBrainStats(body.stats);
+        setBrainStatus('ready');
+        setBrainPath(body.stats.brainPath);
+        setAmbiguousCandidates([]);
       } catch {
         setError('Core unreachable — run `pnpm dev:core`');
       } finally {
@@ -210,6 +209,30 @@ export function App(): React.JSX.Element {
     },
     [project],
   );
+
+  // Poll while the detached index runs so the graph can appear as soon as ready.
+  useEffect(() => {
+    if (brainStatus !== 'indexing') return;
+    const id = window.setInterval(() => {
+      void fetch(`${CORE_BASE}/v1/brain`)
+        .then((r) => r.json())
+        .then((body: { status?: BrainMountStatus; brainPath?: string }) => {
+          if (body.status === 'ready') {
+            setBrainStatus('ready');
+            if (body.brainPath) setBrainPath(body.brainPath);
+          } else if (body.status === 'indexing') {
+            if (body.brainPath) setBrainPath(body.brainPath);
+          } else if (body.status === 'failed') {
+            setBrainStatus('failed');
+          } else if (body.status === 'none') {
+            setBrainStatus('none');
+            setBrainPath(undefined);
+          }
+        })
+        .catch(() => undefined);
+    }, 700);
+    return () => window.clearInterval(id);
+  }, [brainStatus]);
 
   const onPickProject = useCallback(async () => {
     try {
@@ -233,6 +256,7 @@ export function App(): React.JSX.Element {
     setStatus('');
     setActivity([]);
     setPendingPermission(null);
+    setHighlightedIds([]);
     const controller = new AbortController();
     chatAbort.current = controller;
     try {
@@ -323,6 +347,9 @@ export function App(): React.JSX.Element {
               status: event.result.outcome === 'passed' ? 'ok' : event.result.outcome,
             });
             setActivity([...nextActivity]);
+          } else if (event.type === 'brain.node.read') {
+            const id = event.node.id;
+            setHighlightedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
           } else if (event.type === 'tool.called') {
             setStatus(`Running ${event.call.toolName}…`);
             nextActivity.push({
@@ -351,6 +378,8 @@ export function App(): React.JSX.Element {
             setError(event.message);
           } else if (event.type === 'done') {
             setStatus('');
+            // Return the graph to resting state when the answer ends.
+            setHighlightedIds([]);
             if (event.finishReason !== 'cancel') setTurns((n) => n + 1);
           }
         }
@@ -441,11 +470,11 @@ export function App(): React.JSX.Element {
   );
 
   return (
-    <div className="layout">
+    <div className={brainStatus === 'none' ? 'layout' : 'layout layout-with-brain'}>
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 4 — Obsidian brain index</p>
+          <p className="phase">Fase 5 — brain graph</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -525,60 +554,16 @@ export function App(): React.JSX.Element {
         </section>
 
         {project && (
-          <section className="panel" aria-label="Brain">
-            <h2 className="panel-title">Brain (Obsidian)</h2>
-            {brainStats ? (
-              <p className="muted">
-                Indexed <code>{brainStats.brainPath}</code> · {brainStats.noteCount} notes ·{' '}
-                {brainStats.edgeCount} edges · {brainStats.brokenLinkCount} broken ·{' '}
-                {brainStats.orphanCount} orphans
-              </p>
-            ) : (
-              <p className="muted">Confirm which folder is the knowledge brain for this project.</p>
-            )}
-            {brainCandidates.length > 0 && (
-              <ul className="activity">
-                {brainCandidates.map((c) => (
-                  <li key={c.path}>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        void confirmBrain(c.path);
-                      }}
-                    >
-                      Use {c.path}
-                    </button>
-                    <span className="muted">
-                      {' '}
-                      {c.reason}
-                      {c.hasObsidian ? ' · .obsidian' : ''}
-                      {c.noteCount !== undefined ? ` · ~${c.noteCount} md` : ''}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="row">
-              <input
-                className="path-input"
-                type="text"
-                placeholder="relative/path (or . for project root)"
-                value={brainPathInput}
-                onChange={(e) => setBrainPathInput(e.target.value)}
-                disabled={busy}
-              />
-              <button
-                type="button"
-                disabled={busy || brainPathInput.trim() === ''}
-                onClick={() => {
-                  void confirmBrain(brainPathInput.trim());
-                }}
-              >
-                Index path
-              </button>
-            </div>
-          </section>
+          <BrainGraphView
+            projectId={project.id}
+            brainStatus={brainStatus}
+            {...(brainPath !== undefined ? { brainPath } : {})}
+            {...(ambiguousCandidates.length > 0 ? { ambiguousCandidates } : {})}
+            highlightedIds={highlightedIds}
+            onConfirmBrain={(path) => {
+              void confirmBrain(path);
+            }}
+          />
         )}
 
         <section className="panel" aria-label="Chat">

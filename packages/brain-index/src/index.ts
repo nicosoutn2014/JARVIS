@@ -6,7 +6,7 @@ export { discoverBrainCandidates, pickAutoMountBrain } from './discover.js';
 export type { DiscoverOptions } from './discover.js';
 export { walkVaultMarkdown } from './walk.js';
 export type { VaultFile } from './walk.js';
-export { BrainStore } from './store.js';
+export { BrainStore, toFtsMatch } from './store.js';
 export type { StoredNoteRow, StoredEdgeRow } from './store.js';
 export { indexBrain, defaultIndexPath } from './index-brain.js';
 export type { IndexBrainOptions, IndexBrainResult } from './index-brain.js';

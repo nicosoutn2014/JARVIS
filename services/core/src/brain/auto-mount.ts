@@ -1,5 +1,5 @@
 import type { Project } from '@jarvis/contracts';
-import { discoverBrainCandidates, pickAutoMountBrain } from '@jarvis/brain-index';
+import { BrainStore, discoverBrainCandidates, pickAutoMountBrain } from '@jarvis/brain-index';
 import type { CoreStore } from '../store.js';
 import { openAndIndexBrain } from './runtime.js';
 
@@ -43,9 +43,28 @@ export function startBrainAutoMount(
     }
 
     // Index detached: never make project selection wait on a vault walk.
+    // If a previous index already has notes, surface it immediately so the
+    // 3D graph can build up while the background pass refreshes.
+    store.setPendingBrainPath(picked.path);
     void (async () => {
+      let reuse: BrainStore | undefined;
       try {
-        const runtime = await openAndIndexBrain(project, picked.path);
+        reuse = await BrainStore.open(project.rootPath);
+        const warmStats = reuse.stats(picked.path);
+        if (store.project?.id === project.id && warmStats.noteCount > 0) {
+          store.setBrain({
+            store: reuse,
+            stats: warmStats,
+            brainPath: picked.path,
+            lastPass: { updatedNotes: 0, skippedNotes: warmStats.noteCount },
+          });
+          // Keep pending so the UI can still show "indexing" while refreshing.
+          store.setPendingBrainPath(picked.path);
+        }
+
+        const runtime = await openAndIndexBrain(project, picked.path, {
+          ...(reuse !== undefined ? { reuse } : {}),
+        });
         // The user may have switched projects while this ran.
         if (store.project?.id !== project.id) {
           runtime.store.close();
@@ -64,6 +83,7 @@ export function startBrainAutoMount(
       } catch (err: unknown) {
         const error = err instanceof Error ? err.message : 'index_failed';
         if (store.project?.id === project.id) {
+          store.setPendingBrainPath(undefined);
           store.appendAudit({
             ...(store.session ? { sessionId: store.session.id } : {}),
             actor: 'system',

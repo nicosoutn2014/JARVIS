@@ -18,11 +18,14 @@ export interface CoreStore {
   project: Project | undefined;
   session: Session | undefined;
   brain: BrainRuntime | undefined;
+  /** Set while auto-mount index runs; cleared when ready or failed. */
+  pendingBrainPath: string | undefined;
   audit: AuditEntry[];
   setProject(project: Project, session: Session): void;
   clearProject(): void;
   setBrain(runtime: BrainRuntime): void;
   clearBrain(): void;
+  setPendingBrainPath(path: string | undefined): void;
   /**
    * Conversation turns for the active session. Only user and assistant text is
    * kept — tool calls and their results are evidence for one turn, not working
@@ -48,12 +51,14 @@ export function createCoreStore(): CoreStore {
     project: Project | undefined;
     session: Session | undefined;
     brain: BrainRuntime | undefined;
+    pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
   } = {
     project: undefined,
     session: undefined,
     brain: undefined,
+    pendingBrainPath: undefined,
     audit: [],
     history: [],
   };
@@ -79,12 +84,16 @@ export function createCoreStore(): CoreStore {
     get brain() {
       return state.brain;
     },
+    get pendingBrainPath() {
+      return state.pendingBrainPath;
+    },
     get audit() {
       return state.audit;
     },
     setProject(project, session) {
       closeBrain(state.brain);
       state.brain = undefined;
+      state.pendingBrainPath = undefined;
       state.project = project;
       state.session = session;
       state.history = [];
@@ -92,6 +101,7 @@ export function createCoreStore(): CoreStore {
     clearProject() {
       closeBrain(state.brain);
       state.brain = undefined;
+      state.pendingBrainPath = undefined;
       state.project = undefined;
       state.session = undefined;
       state.history = [];
@@ -101,6 +111,7 @@ export function createCoreStore(): CoreStore {
         closeBrain(state.brain);
       }
       state.brain = runtime;
+      state.pendingBrainPath = undefined;
       if (state.project) {
         state.project = { ...state.project, brainPath: runtime.brainPath };
       }
@@ -108,6 +119,7 @@ export function createCoreStore(): CoreStore {
     clearBrain() {
       closeBrain(state.brain);
       state.brain = undefined;
+      state.pendingBrainPath = undefined;
       if (state.project?.brainPath !== undefined) {
         state.project = {
           id: state.project.id,
@@ -116,6 +128,9 @@ export function createCoreStore(): CoreStore {
           selectedAt: state.project.selectedAt,
         };
       }
+    },
+    setPendingBrainPath(path) {
+      state.pendingBrainPath = path;
     },
     chatHistory() {
       return [...state.history];

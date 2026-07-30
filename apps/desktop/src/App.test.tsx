@@ -11,6 +11,6 @@ describe('App', () => {
     expect(html).toContain('Activity');
     expect(html).toContain('Run task');
     expect(html).toContain('Ask Jarvis');
-    expect(html).toContain('Fase 4');
+    expect(html).toContain('Fase 5');
   });
 });

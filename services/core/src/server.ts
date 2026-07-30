@@ -239,15 +239,48 @@ async function handleRequest(
         sendJson(res, 409, { error: 'no_project' });
         return;
       }
-      if (!store.brain) {
-        sendJson(res, 200, { status: 'none' });
+      if (store.brain) {
+        sendJson(res, 200, {
+          // Warm graph can be ready while a background refresh still runs.
+          status: store.pendingBrainPath ? 'indexing' : 'ready',
+          brainPath: store.brain.brainPath,
+          stats: store.brain.stats,
+          project: store.project,
+        });
         return;
       }
+      if (store.pendingBrainPath) {
+        sendJson(res, 200, {
+          status: 'indexing',
+          brainPath: store.pendingBrainPath,
+        });
+        return;
+      }
+      sendJson(res, 200, { status: 'none' });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/brain/graph') {
+      if (!store.project) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      if (!store.brain) {
+        sendJson(res, 200, {
+          status: store.pendingBrainPath ? 'indexing' : 'none',
+          ...(store.pendingBrainPath ? { brainPath: store.pendingBrainPath } : {}),
+          nodes: [],
+          edges: [],
+          truncated: false,
+        });
+        return;
+      }
+      const graph = store.brain.store.listGraph();
       sendJson(res, 200, {
-        status: 'ready',
+        status: store.pendingBrainPath ? 'indexing' : 'ready',
         brainPath: store.brain.brainPath,
         stats: store.brain.stats,
-        project: store.project,
+        ...graph,
       });
       return;
     }

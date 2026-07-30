@@ -3,26 +3,28 @@
 Full context lives in [the master plan](../jarvis-local-first-plan-v2.md).
 This file tracks what actually exists in the repo.
 
-## Current state (Fase 4 — Prompt 5)
+## Current state (Fase 5 — Prompt 6)
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
 │ apps/desktop                                             │
-│   Chat · Run task · activity · permissions · brain root  │
+│   Chat · activity · permissions · R3F brain graph        │
+│   (Jarvis visual sticky right)                           │
 └────────────────────────────┬─────────────────────────────┘
                              │ HTTP / NDJSON (loopback)
 ┌────────────────────────────▼─────────────────────────────┐
 │ services/core                                            │
 │   /v1/chat · /v1/tasks · /v1/agents · /v1/permissions/*  │
-│   /v1/brain/* · tools (FS, shell, brain_*)               │
+│   /v1/brain/* (+ /graph) · tools (FS, shell, brain_*)    │
 │   harness: planner → executor → verifier                 │
 └──┬───────┬──────────┬──────────┬──────────┬──────────────┘
-   │       │          │          │          │
 contracts sandbox  model-gw  permissions  brain-index
                               (+ tts pkg, unwired)
 ```
 
-See [harness-fase3.md](harness-fase3.md),
+See [brain-graph-fase5.md](brain-graph-fase5.md),
+[brain-index-fase4.md](brain-index-fase4.md),
+[harness-fase3.md](harness-fase3.md),
 [permissions-fase2.md](../security/permissions-fase2.md),
 [ollama-gateway.md](ollama-gateway.md) and
 [model-benchmark.md](model-benchmark.md).
@@ -53,9 +55,6 @@ that produced it.
 
 ## Next
 
-Prompt 6 (Fase 5) — 3D brain visualization (React Three Fiber).
+Prompt 7 (Fase 6) — wake word, VAD, Whisper.
 
-Brain index: [brain-index-fase4.md](brain-index-fase4.md),
-[wikilink-resolution.md](wikilink-resolution.md).
-Harness: [harness-fase3.md](harness-fase3.md).
 TTS unwired — [ADR 0006](../adr/0006-kokoro-local-tts.md).

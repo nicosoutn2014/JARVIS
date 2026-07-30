@@ -28,6 +28,91 @@ body {
   min-height: 100vh;
 }
 
+.layout-with-brain .content {
+  max-width: none;
+}
+
+.brain-panel {
+  min-height: 0;
+}
+
+.brain-toolbar {
+  gap: 0.5rem;
+}
+
+.brain-canvas-wrap {
+  position: relative;
+  height: min(52vh, 520px);
+  min-height: 280px;
+  border: 1px solid rgb(27 111 140 / 45%);
+  border-radius: 6px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #0a1420 0%, #060d16 100%);
+}
+
+.brain-canvas-wrap canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.brain-fps {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.4rem;
+  font-size: 0.65rem;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.brain-indexing {
+  height: min(52vh, 520px);
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  border: 1px solid rgb(27 111 140 / 35%);
+  border-radius: 6px;
+  background: rgb(6 13 22 / 55%);
+}
+
+.brain-indexing-pulse {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 1px dashed var(--ring);
+  box-shadow: 0 0 24px rgb(53 198 232 / 25%);
+  animation: spin 10s linear infinite;
+}
+
+.brain-fallback {
+  max-height: 220px;
+}
+
+.content button.linkish {
+  border: none;
+  padding: 0;
+  letter-spacing: normal;
+  text-align: left;
+}
+
+.content button.linkish:hover:not(:disabled) {
+  box-shadow: none;
+  color: var(--ring-glow);
+}
+
+.jarvis-visual {
+  position: sticky;
+  top: 0;
+  align-self: stretch;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .content {
   padding: 2.5rem 3rem;
   display: flex;
@@ -267,13 +352,6 @@ body {
 .error {
   margin: 0;
   color: var(--danger);
-}
-
-.jarvis-visual {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .ring {

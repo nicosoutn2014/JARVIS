@@ -6,7 +6,7 @@ import { discoverBrainCandidates, pickAutoMountBrain } from './discover.js';
 import { indexBrain } from './index-brain.js';
 import { parseMarkdownNote } from './parse.js';
 import { resolveLinkTarget } from './resolve.js';
-import { BrainStore } from './store.js';
+import { BrainStore, toFtsMatch } from './store.js';
 import { brainIndexPathFor, indexKeyForProject } from './index-location.js';
 
 const vaultRoot = path.join(
@@ -187,5 +187,35 @@ describe('index location', () => {
 
   it('is stable for the same project', () => {
     expect(indexKeyForProject('/x/y/z')).toBe(indexKeyForProject('/x/y/z'));
+  });
+});
+
+describe('full-text search', () => {
+  // Regression: every multi-word query used to be quoted as one phrase, so a
+  // natural-language question found nothing even when the words were all there.
+  it('finds notes for a multi-word question', async () => {
+    const project = path.join(vaultRoot, '..');
+    const store = BrainStore.openMemory();
+    await indexBrain({ projectRoot: project, brainPath: 'vault', store });
+
+    const single = store.search('architecture');
+    expect(single.length).toBeGreaterThan(0);
+
+    const multi = store.search('architecture and home');
+    expect(multi.length).toBeGreaterThan(0);
+
+    // Punctuation and FTS5 operators must not blow up or silently zero out.
+    for (const q of ['architecture, home!', 'home OR', 'NOT home', '"unbalanced', 'a* b(']) {
+      expect(() => store.search(q)).not.toThrow();
+    }
+    store.close();
+  });
+
+  it('builds an OR expression with each token quoted', () => {
+    expect(toFtsMatch('permisos y sandbox')).toBe('"permisos"* OR "y"* OR "sandbox"*');
+    // Operators are neutralized by quoting, not by stripping the word.
+    expect(toFtsMatch('NOT home')).toBe('"not"* OR "home"*');
+    expect(toFtsMatch('   ')).toBeUndefined();
+    expect(toFtsMatch('!!!')).toBeUndefined();
   });
 });

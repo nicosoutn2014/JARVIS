@@ -32,6 +32,28 @@ export interface StoredEdgeRow {
 }
 
 /**
+ * Build an FTS5 MATCH expression from a natural-language query.
+ *
+ * Each word is quoted individually — which is what escapes FTS5 operators and
+ * punctuation — and the words are combined with OR so a phrase like
+ * "permisos y sandbox" finds the notes about either. `ORDER BY rank` (bm25) then
+ * floats notes matching more of the words to the top.
+ *
+ * Quoting the *whole* query as one phrase, as this used to, made every
+ * multi-word question return nothing: it searched for those words contiguous
+ * and in that exact order, which almost never occurs in prose.
+ */
+export function toFtsMatch(query: string): string | undefined {
+  const tokens = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter((t) => t.length > 0);
+  if (tokens.length === 0) return undefined;
+  // Prefix-match each token so "permis" still finds "permisos".
+  return tokens.map((t) => `"${t}"*`).join(' OR ');
+}
+
+/**
  * SQLite-backed brain index. Lives in Jarvis's data directory — never inside
  * the vault Markdown tree. FTS5 for full-text search; graph tables for neighbors/path.
  */
@@ -292,20 +314,17 @@ export class BrainStore {
   }
 
   search(query: string, limit = 20): BrainNode[] {
-    const q = query.trim();
-    if (q === '') return [];
-    // Escape FTS5 special chars lightly by quoting the whole query as a phrase
-    // when it contains spaces; otherwise pass as a prefix-friendly token.
-    const match = q.includes(' ') ? `"${q.replaceAll('"', '""')}"` : `${q}*`;
+    const match = toFtsMatch(query);
+    if (match === undefined) return [];
     let rows: Array<{ path: string }>;
     try {
       rows = this.db
         .prepare(`SELECT path FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?`)
         .all(match, limit) as Array<{ path: string }>;
     } catch {
-      rows = this.db
-        .prepare(`SELECT path FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?`)
-        .all(`"${q.replaceAll('"', '""')}"`, limit) as Array<{ path: string }>;
+      // Any residual syntax problem must not surface as a crash; an empty
+      // result is the honest answer.
+      return [];
     }
     const nodes: BrainNode[] = [];
     for (const r of rows) {
