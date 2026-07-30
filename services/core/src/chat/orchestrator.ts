@@ -1,5 +1,6 @@
 import type { ChatEvent, ChatMessage, JarvisEvent, ModelProfile } from '@jarvis/contracts';
 import type { ModelProvider } from '@jarvis/model-gateway';
+import type { PermissionEngine } from '@jarvis/permissions';
 import type { Project } from '@jarvis/contracts';
 import type { CoreStore } from '../store.js';
 import { invokeTool } from '../tools/registry.js';
@@ -9,7 +10,15 @@ import { modelToolDefinitions } from './tool-schemas.js';
 export type StreamChatEvent =
   | { type: 'status'; message: string }
   | { type: 'text.delta'; text: string }
-  | Extract<JarvisEvent, { type: 'tool.called' | 'tool.completed' | 'audit.logged' }>
+  | Extract<
+      JarvisEvent,
+      | { type: 'tool.called' }
+      | { type: 'tool.completed' }
+      | { type: 'audit.logged' }
+      | { type: 'permission.requested' }
+      | { type: 'permission.resolved' }
+      | { type: 'permission.receipt' }
+    >
   | {
       type: 'model.usage';
       promptTokens?: number;
@@ -30,11 +39,23 @@ export interface RunChatOptions {
   history?: ChatMessage[];
   signal: AbortSignal;
   maxToolRounds?: number;
+  permissions?: PermissionEngine;
+}
+
+function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent, JarvisEvent> {
+  return (
+    ev.type === 'tool.called' ||
+    ev.type === 'tool.completed' ||
+    ev.type === 'audit.logged' ||
+    ev.type === 'permission.requested' ||
+    ev.type === 'permission.resolved' ||
+    ev.type === 'permission.receipt'
+  );
 }
 
 /**
  * Jarvis chat loop: model proposes → orchestrator executes tools → model continues.
- * Model output never executes tools directly.
+ * Model output never executes tools. Gated tools pause for user approval.
  */
 export async function* runChat(options: RunChatOptions): AsyncIterable<StreamChatEvent> {
   const maxRounds = options.maxToolRounds ?? 4;
@@ -80,18 +101,14 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     )) {
       const mapped = mapProviderEvent(event);
       if (mapped) yield mapped;
-
-      if (event.type === 'text.delta') {
-        assistantText += event.text;
-      } else if (event.type === 'tool_call') {
+      if (event.type === 'text.delta') assistantText += event.text;
+      else if (event.type === 'tool_call') {
         pendingToolCalls.push({
           id: event.call.id,
           name: event.call.name,
           arguments: event.call.arguments,
         });
-      } else if (event.type === 'done') {
-        finishReason = event.finishReason;
-      }
+      } else if (event.type === 'done') finishReason = event.finishReason;
     }
 
     if (pendingToolCalls.length === 0) {
@@ -123,22 +140,43 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     });
 
     for (const call of pendingToolCalls) {
-      const invoked = await invokeTool({
+      const buffer: StreamChatEvent[] = [];
+      let wake: (() => void) | undefined;
+      let finished = false;
+      let invokedResult: Awaited<ReturnType<typeof invokeTool>> | undefined;
+
+      const resultPromise = invokeTool({
         toolName: call.name,
         input: call.arguments,
         project: options.project,
         sessionId: options.sessionId,
         store: options.store,
+        ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
+        onEvent: (ev) => {
+          if (isStreamableJarvisEvent(ev)) {
+            buffer.push(ev);
+            wake?.();
+          }
+        },
+      }).then((r) => {
+        invokedResult = r;
+        finished = true;
+        wake?.();
+        return r;
       });
-      for (const ev of invoked.events) {
-        if (
-          ev.type === 'tool.called' ||
-          ev.type === 'tool.completed' ||
-          ev.type === 'audit.logged'
-        ) {
-          yield ev;
+
+      while (!finished || buffer.length > 0) {
+        if (buffer.length === 0) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = undefined;
+          continue;
         }
+        yield buffer.shift()!;
       }
+      await resultPromise;
+      const invoked = invokedResult!;
       const resultPayload =
         invoked.result.status === 'ok'
           ? JSON.stringify(invoked.result.output)

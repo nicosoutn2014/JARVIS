@@ -1,10 +1,5 @@
 import type { ModelProvider } from '@jarvis/model-gateway';
-import {
-  DEFAULT_PROFILES,
-  getProfile,
-  MockProvider,
-  OllamaProvider,
-} from '@jarvis/model-gateway';
+import { DEFAULT_PROFILES, getProfile, MockProvider, OllamaProvider } from '@jarvis/model-gateway';
 import type { ModelProfile } from '@jarvis/contracts';
 
 export interface ModelRuntime {
@@ -19,10 +14,7 @@ export function createModelRuntime(options?: {
   profileId?: string;
   ollamaBaseUrl?: string;
 }): ModelRuntime {
-  const providerId =
-    options?.providerId ??
-    process.env['JARVIS_MODEL_PROVIDER'] ??
-    'ollama';
+  const providerId = options?.providerId ?? process.env['JARVIS_MODEL_PROVIDER'] ?? 'ollama';
   const profileId =
     options?.profileId ??
     process.env['JARVIS_MODEL_PROFILE'] ??

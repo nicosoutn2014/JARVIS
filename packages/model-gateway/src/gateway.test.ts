@@ -18,7 +18,9 @@ describe('MockProvider', () => {
       messages: [{ role: 'user', content: 'What is this project?' }],
     });
     const events = [];
-    for await (const e of provider.chat(request, profile, { signal: new AbortController().signal })) {
+    for await (const e of provider.chat(request, profile, {
+      signal: new AbortController().signal,
+    })) {
       events.push(e);
     }
     expect(events.some((e) => e.type === 'tool_call')).toBe(true);
@@ -38,7 +40,9 @@ describe('MockProvider', () => {
       messages: [{ role: 'user', content: 'hi' }],
     });
     const texts: string[] = [];
-    for await (const e of provider.chat(request, profile, { signal: new AbortController().signal })) {
+    for await (const e of provider.chat(request, profile, {
+      signal: new AbortController().signal,
+    })) {
       if (e.type === 'text.delta') texts.push(e.text);
     }
     expect(texts.join('')).toBe('hola');

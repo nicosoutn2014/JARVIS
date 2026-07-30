@@ -3,31 +3,26 @@
 Full context lives in [the master plan](../jarvis-local-first-plan-v2.md).
 This file tracks what actually exists in the repo.
 
-## Current state (Fase 1 — Prompts 1–2)
+## Current state (Fase 2 — Prompt 3)
 
 ```text
 ┌─────────────────────────────────────────────┐
-│ apps/desktop — Tauri 2 + React + Vite       │
-│   Project picker · streaming chat · tools   │
-│   Jarvis visual fixed right, centered       │
+│ apps/desktop                                │
+│   Chat · tool activity · permission panel   │
 └──────────────────┬──────────────────────────┘
-                   │ HTTP / NDJSON (loopback)
+                   │ HTTP / NDJSON
 ┌──────────────────▼──────────────────────────┐
 │ services/core                               │
-│   /v1/project · /v1/tools/* · /v1/chat      │
-│   /v1/model/health · orchestrator           │
-│   Tools: list_files, read_file, search_text │
-└──────┬───────────────┬──────────────┬───────┘
-       │               │              │
-┌──────▼──────┐ ┌──────▼──────┐ ┌─────▼────────────┐
-│ contracts   │ │ project-    │ │ model-gateway    │
-│ Zod schemas │ │ sandbox     │ │ Ollama + mock    │
-└─────────────┘ └─────────────┘ └──────────────────┘
+│   /v1/chat · /v1/permissions/* · tools      │
+│   write_patch · run_command (gated)         │
+└───┬──────────┬──────────┬──────────┬────────┘
+    │          │          │          │
+ contracts  sandbox  model-gateway  permissions
 ```
 
-See also [ollama-gateway.md](ollama-gateway.md) for model profiles and
-manual integration steps.
+See [permissions-fase2.md](../security/permissions-fase2.md) and
+[ollama-gateway.md](ollama-gateway.md).
 
 ## Next
 
-Fase 2 / Prompt 3 — permission engine and controlled writes.
+Prompt 4 (Fase 3) — agent harness, planner, coding/architecture/docs agents.

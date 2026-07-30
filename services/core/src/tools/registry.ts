@@ -3,14 +3,20 @@ import type { JarvisEvent, ToolCall, ToolDeclaration, ToolResult } from '@jarvis
 import { ToolCallSchema, ToolResultSchema } from '@jarvis/contracts';
 import { isSandboxError } from '@jarvis/project-sandbox';
 import type { Project } from '@jarvis/contracts';
+import { evaluateTool, type PermissionEngine } from '@jarvis/permissions';
 import type { CoreStore } from '../store.js';
 import { listFilesTool } from './list-files.js';
 import { readFileTool } from './read-file.js';
 import { searchTextTool } from './search-text.js';
+import { writePatchTool, previewWritePatch } from './write-patch.js';
+import { runCommandTool, previewRunCommand } from './run-command.js';
 import type { AnyRegisteredTool, ToolInvokeResult } from './types.js';
 
 export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
-  [listFilesTool, readFileTool, searchTextTool].map((t) => [t.declaration.name, t]),
+  [listFilesTool, readFileTool, searchTextTool, writePatchTool, runCommandTool].map((t) => [
+    t.declaration.name,
+    t,
+  ]),
 );
 
 function truncateOutput(
@@ -46,6 +52,9 @@ function mapError(err: unknown): {
       security: false,
     };
   }
+  if (err instanceof Error && err.message === 'timeout') {
+    return { status: 'timeout', error: 'Tool timed out', security: false };
+  }
   if (isSandboxError(err)) {
     const security = err.code === 'escape' || err.code === 'invalid';
     return { status: 'error', error: err.message, security };
@@ -62,9 +71,17 @@ export async function invokeTool(options: {
   project: Project;
   sessionId: string;
   store: CoreStore;
+  permissions?: PermissionEngine;
+  /** Fired as events are produced (needed so chat can stream permission.requested). */
+  onEvent?: (event: JarvisEvent) => void;
 }): Promise<ToolInvokeResult> {
   const { toolName, input, project, sessionId, store } = options;
   const events: JarvisEvent[] = [];
+  const push = (event: JarvisEvent): void => {
+    events.push(event);
+    options.onEvent?.(event);
+  };
+
   const tool = toolRegistry.get(toolName);
 
   const call: ToolCall = ToolCallSchema.parse({
@@ -74,7 +91,7 @@ export async function invokeTool(options: {
     input,
     requestedAt: new Date().toISOString(),
   });
-  events.push({ type: 'tool.called', call });
+  push({ type: 'tool.called', call });
 
   const started = Date.now();
 
@@ -86,7 +103,7 @@ export async function invokeTool(options: {
       durationMs: Date.now() - started,
       truncated: false,
     });
-    events.push({ type: 'tool.completed', result });
+    push({ type: 'tool.completed', result });
     store.appendAudit({
       sessionId,
       actor: 'system',
@@ -106,15 +123,122 @@ export async function invokeTool(options: {
       durationMs: Date.now() - started,
       truncated: false,
     });
-    events.push({ type: 'tool.completed', result });
-    store.appendAudit({
+    push({ type: 'tool.completed', result });
+    return { call, result, events };
+  }
+
+  // Permission gate for level ≥ 1.
+  const evaluation = evaluateTool(tool.declaration, parsed.data);
+  if (evaluation.denied || evaluation.level === 4) {
+    const result = ToolResultSchema.parse({
+      toolCallId: call.id,
+      status: 'denied',
+      error: evaluation.denied ?? 'Denied by default',
+      durationMs: Date.now() - started,
+      truncated: false,
+    });
+    push({ type: 'tool.completed', result });
+    const audit = store.appendAudit({
       sessionId,
       actor: 'system',
-      category: 'tool',
-      summary: `Invalid input for ${toolName}`,
+      category: 'security',
+      summary: `Denied ${toolName}: ${result.error}`,
       data: { toolCallId: call.id },
     });
+    push({ type: 'audit.logged', entry: audit });
     return { call, result, events };
+  }
+
+  if (evaluation.level >= 1) {
+    if (!options.permissions) {
+      const result = ToolResultSchema.parse({
+        toolCallId: call.id,
+        status: 'denied',
+        error: 'Permission engine not configured',
+        durationMs: Date.now() - started,
+        truncated: false,
+      });
+      push({ type: 'tool.completed', result });
+      return { call, result, events };
+    }
+
+    let preview: string | undefined;
+    if (toolName === 'write_patch') {
+      try {
+        preview = await previewWritePatch(
+          project.rootPath,
+          parsed.data as Parameters<typeof previewWritePatch>[1],
+        );
+      } catch (err: unknown) {
+        // A preview that fails on containment is a blocked escape attempt, not
+        // a cosmetic error — it must reach the audit log like any other one.
+        const mapped = mapError(err);
+        const result = ToolResultSchema.parse({
+          toolCallId: call.id,
+          status: mapped.status,
+          error: mapped.error,
+          durationMs: Date.now() - started,
+          truncated: false,
+        });
+        push({ type: 'tool.completed', result });
+        const audit = store.appendAudit({
+          sessionId,
+          actor: 'system',
+          category: mapped.security ? 'security' : 'tool',
+          summary: mapped.security
+            ? `Blocked ${toolName}: ${mapped.error}`
+            : `${toolName} preview failed: ${mapped.error}`,
+          data: { toolCallId: call.id },
+        });
+        push({ type: 'audit.logged', entry: audit });
+        return { call, result, events };
+      }
+    } else if (toolName === 'run_command') {
+      const argv = (parsed.data as { argv: string[] }).argv;
+      preview = await previewRunCommand(project.rootPath, argv);
+    }
+
+    const { request, wait } = options.permissions.createRequest({
+      sessionId,
+      projectId: project.id,
+      evaluation,
+      ...(preview !== undefined ? { preview } : {}),
+    });
+
+    push({ type: 'permission.requested', request });
+    const auditReq = store.appendAudit({
+      sessionId,
+      actor: 'jarvis',
+      category: 'permission',
+      summary: `Permission requested: ${request.actionSummary}`,
+      data: { requestId: request.id, level: request.level },
+    });
+    push({ type: 'audit.logged', entry: auditReq });
+
+    // Already covered by session receipt → status approved, wait resolves immediately.
+    const outcome = await wait;
+    push({ type: 'permission.resolved', request: outcome.request });
+    if (outcome.receipt) {
+      push({ type: 'permission.receipt', receipt: outcome.receipt });
+    }
+
+    if (outcome.decision !== 'approve_once' && outcome.decision !== 'approve_session') {
+      const result = ToolResultSchema.parse({
+        toolCallId: call.id,
+        status: 'denied',
+        error: `Permission ${outcome.decision}`,
+        durationMs: Date.now() - started,
+        truncated: false,
+      });
+      push({ type: 'tool.completed', result });
+      return { call, result, events };
+    }
+  }
+
+  // Force apply (not dry-run) after approval for write_patch.
+  let execInput: unknown = parsed.data;
+  if (toolName === 'write_patch' && typeof parsed.data === 'object' && parsed.data !== null) {
+    execInput = { ...parsed.data, dryRun: false };
   }
 
   const controller = new AbortController();
@@ -122,7 +246,7 @@ export async function invokeTool(options: {
 
   try {
     const rawOutput = await Promise.race([
-      tool.execute(parsed.data, {
+      tool.execute(execInput, {
         project,
         sessionId,
         store,
@@ -144,7 +268,7 @@ export async function invokeTool(options: {
       durationMs: Date.now() - started,
       truncated,
     });
-    events.push({ type: 'tool.completed', result });
+    push({ type: 'tool.completed', result });
     const audit = store.appendAudit({
       sessionId,
       actor: 'jarvis',
@@ -152,38 +276,21 @@ export async function invokeTool(options: {
       summary: `${toolName} ok`,
       data: { toolCallId: call.id, truncated },
     });
-    events.push({ type: 'audit.logged', entry: audit });
+    push({ type: 'audit.logged', entry: audit });
     return { call, result, events };
   } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'timeout') {
-      const result = ToolResultSchema.parse({
-        toolCallId: call.id,
-        status: 'timeout',
-        error: `Tool timed out after ${tool.declaration.timeoutMs}ms`,
-        durationMs: Date.now() - started,
-        truncated: false,
-      });
-      events.push({ type: 'tool.completed', result });
-      const audit = store.appendAudit({
-        sessionId,
-        actor: 'system',
-        category: 'tool',
-        summary: `${toolName} timeout`,
-        data: { toolCallId: call.id },
-      });
-      events.push({ type: 'audit.logged', entry: audit });
-      return { call, result, events };
-    }
-
     const mapped = mapError(err);
     const result = ToolResultSchema.parse({
       toolCallId: call.id,
-      status: mapped.status,
-      error: mapped.error,
+      status: mapped.status === 'timeout' ? 'timeout' : mapped.status,
+      error:
+        mapped.status === 'timeout'
+          ? `Tool timed out after ${tool.declaration.timeoutMs}ms`
+          : mapped.error,
       durationMs: Date.now() - started,
       truncated: false,
     });
-    events.push({ type: 'tool.completed', result });
+    push({ type: 'tool.completed', result });
     const audit = store.appendAudit({
       sessionId,
       actor: 'system',
@@ -193,7 +300,7 @@ export async function invokeTool(options: {
         : `${toolName} ${mapped.status}`,
       data: { toolCallId: call.id, error: mapped.error },
     });
-    events.push({ type: 'audit.logged', entry: audit });
+    push({ type: 'audit.logged', entry: audit });
     return { call, result, events };
   } finally {
     clearTimeout(timer);

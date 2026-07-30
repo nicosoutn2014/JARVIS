@@ -1,5 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
+import {
+  createPermissionEngine,
+  type PermissionDecision,
+  type PermissionEngine,
+} from '@jarvis/permissions';
 import { isSandboxError } from '@jarvis/project-sandbox';
 import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
@@ -9,14 +14,11 @@ import { createCoreStore, type CoreStore } from './store.js';
 import { invokeTool, listToolDeclarations } from './tools/registry.js';
 
 export interface CoreServerOptions {
-  /** Port to listen on. 0 lets the OS choose (used in tests). */
   port: number;
-  /** Interface to bind. Must stay loopback until the LAN gateway (Fase 11) adds auth. */
   host?: string;
-  /** Injectable store for tests. */
   store?: CoreStore;
-  /** Injectable model runtime (defaults to Ollama / env overrides). */
   model?: ModelRuntime;
+  permissions?: PermissionEngine;
 }
 
 export interface CoreServer {
@@ -24,7 +26,7 @@ export interface CoreServer {
   port: number;
   store: CoreStore;
   model: ModelRuntime;
-  /** Stops accepting connections and waits for in-flight requests, with a hard deadline. */
+  permissions: PermissionEngine;
   shutdown: (timeoutMs?: number) => Promise<void>;
 }
 
@@ -92,10 +94,11 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
   const host = options.host ?? '127.0.0.1';
   const store = options.store ?? createCoreStore();
   const model = options.model ?? createModelRuntime();
+  const permissions = options.permissions ?? createPermissionEngine();
   const startedAt = Date.now();
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, store, model, startedAt);
+    void handleRequest(req, res, store, model, permissions, startedAt);
   });
 
   const sockets = new Set<Socket>();
@@ -119,6 +122,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     port: address.port,
     store,
     model,
+    permissions,
     shutdown: async (timeoutMs = 5000) => {
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -140,6 +144,7 @@ async function handleRequest(
   res: ServerResponse,
   store: CoreStore,
   model: ModelRuntime,
+  permissions: PermissionEngine,
   startedAt: number,
 ): Promise<void> {
   applyCors(req, res);
@@ -228,10 +233,7 @@ async function handleRequest(
         sendJson(res, 400, { error: 'toolName_required' });
         return;
       }
-      if (
-        typeof body.sessionId === 'string' &&
-        body.sessionId !== store.session.id
-      ) {
+      if (typeof body.sessionId === 'string' && body.sessionId !== store.session.id) {
         sendJson(res, 400, { error: 'invalid_session' });
         return;
       }
@@ -242,12 +244,66 @@ async function handleRequest(
         project: store.project,
         sessionId,
         store,
+        permissions,
       });
       sendJson(res, 200, {
         call: result.call,
         result: result.result,
         events: result.events,
       });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/permissions/pending') {
+      sendJson(res, 200, { pending: permissions.pending() });
+      return;
+    }
+
+    const resolveMatch = /^\/v1\/permissions\/([^/]+)\/resolve$/.exec(pathOnly);
+    if (req.method === 'POST' && resolveMatch) {
+      if (!store.session) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const requestId = resolveMatch[1]!;
+      const body = (await readJsonBody(req)) as { decision?: unknown };
+      const allowed: PermissionDecision[] = ['approve_once', 'approve_session', 'reject', 'cancel'];
+      if (
+        typeof body.decision !== 'string' ||
+        !allowed.includes(body.decision as PermissionDecision)
+      ) {
+        sendJson(res, 400, { error: 'invalid_decision' });
+        return;
+      }
+      try {
+        const outcome = permissions.resolveRequest({
+          requestId,
+          decision: body.decision as PermissionDecision,
+          sessionId: store.session.id,
+        });
+        const audit = store.appendAudit({
+          sessionId: store.session.id,
+          actor: 'user',
+          category: 'permission',
+          summary: `Permission ${outcome.decision}: ${outcome.request.actionSummary}`,
+          data: { requestId, decision: outcome.decision },
+        });
+        sendJson(res, 200, {
+          request: outcome.request,
+          receipt: outcome.receipt ?? null,
+          decision: outcome.decision,
+          events: [
+            { type: 'permission.resolved', request: outcome.request },
+            ...(outcome.receipt
+              ? [{ type: 'permission.receipt' as const, receipt: outcome.receipt }]
+              : []),
+            { type: 'audit.logged', entry: audit },
+          ],
+        });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'resolve_failed';
+        sendJson(res, 400, { error: 'resolve_failed', message });
+      }
       return;
     }
 
@@ -280,6 +336,7 @@ async function handleRequest(
           profile: model.profile,
           userMessage: body.message.trim(),
           signal: controller.signal,
+          permissions,
         })) {
           if (controller.signal.aborted || res.writableEnded) break;
           res.write(`${JSON.stringify(event)}\n`);
@@ -287,9 +344,7 @@ async function handleRequest(
       } catch (err: unknown) {
         if (!res.writableEnded) {
           const message = err instanceof Error ? err.message : 'chat_failed';
-          res.write(
-            `${JSON.stringify({ type: 'error', code: 'chat_failed', message })}\n`,
-          );
+          res.write(`${JSON.stringify({ type: 'error', code: 'chat_failed', message })}\n`);
           res.write(`${JSON.stringify({ type: 'done', finishReason: 'error' })}\n`);
         }
       }

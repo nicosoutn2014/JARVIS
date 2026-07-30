@@ -20,6 +20,7 @@
   "dependencies": {
     "@jarvis/contracts": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
+    "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",
     "zod": "^4.0.0"
   },

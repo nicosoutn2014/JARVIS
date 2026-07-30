@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { MockProvider } from '@jarvis/model-gateway';
+import { MockProvider, getProfile } from '@jarvis/model-gateway';
 import { ProjectSchema } from '@jarvis/contracts';
+import { createPermissionEngine } from '@jarvis/permissions';
 import { createCoreStore } from '../store.js';
 import { runChat } from './orchestrator.js';
-import { getProfile } from '@jarvis/model-gateway';
 
 describe('runChat orchestrator', () => {
   it('routes mock tool calls through invokeTool and finishes with text', async () => {
@@ -27,6 +27,7 @@ describe('runChat orchestrator', () => {
     const store = createCoreStore();
     const provider = new MockProvider();
     const profile = getProfile('mock');
+    const permissions = createPermissionEngine();
 
     const events = [];
     for await (const e of runChat({
@@ -37,6 +38,7 @@ describe('runChat orchestrator', () => {
       profile,
       userMessage: 'What is this project?',
       signal: new AbortController().signal,
+      permissions,
     })) {
       events.push(e);
     }

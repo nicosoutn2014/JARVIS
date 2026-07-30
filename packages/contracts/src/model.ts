@@ -77,7 +77,10 @@ export const ChatEventSchema = z.discriminatedUnion('type', [
     latencyMs: z.number().nonnegative().optional(),
   }),
   z.object({ type: z.literal('error'), code: z.string(), message: z.string() }),
-  z.object({ type: z.literal('done'), finishReason: z.enum(['stop', 'tool_calls', 'length', 'cancel', 'error']) }),
+  z.object({
+    type: z.literal('done'),
+    finishReason: z.enum(['stop', 'tool_calls', 'length', 'cancel', 'error']),
+  }),
 ]);
 
 export type ModelProfile = z.infer<typeof ModelProfileSchema>;

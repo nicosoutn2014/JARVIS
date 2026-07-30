@@ -103,7 +103,8 @@ export class OllamaProvider implements ModelProvider {
       const body = (await res.json()) as { models?: Array<{ name: string }> };
       const names = (body.models ?? []).map((m) => m.name);
       const present = names.some(
-        (n) => n === profile.model || n.startsWith(`${profile.model}:`) || n.startsWith(profile.model),
+        (n) =>
+          n === profile.model || n.startsWith(`${profile.model}:`) || n.startsWith(profile.model),
       );
       if (!present) {
         return {

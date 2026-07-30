@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import type { JarvisEvent, Project } from '@jarvis/contracts';
+import type { JarvisEvent, PermissionRequest, Project } from '@jarvis/contracts';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 
@@ -36,10 +36,14 @@ type StreamEvent =
         durationMs: number;
       };
     }
+  | { type: 'permission.requested'; request: PermissionRequest }
+  | { type: 'permission.resolved'; request: PermissionRequest }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; finishReason: string }
   | { type: 'model.usage'; latencyMs?: number; totalTokens?: number }
   | JarvisEvent;
+
+type PermissionDecision = 'approve_once' | 'approve_session' | 'reject' | 'cancel';
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -74,6 +78,8 @@ export function App(): React.JSX.Element {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
+  const [resolvingPermission, setResolvingPermission] = useState(false);
 
   const checkCore = useCallback(async () => {
     setHealth({ status: 'checking' });
@@ -94,9 +100,7 @@ export function App(): React.JSX.Element {
       };
       if (body.health?.ok) {
         setModelHealth(
-          body.health.model
-            ? { status: 'ok', detail: body.health.model }
-            : { status: 'ok' },
+          body.health.model ? { status: 'ok', detail: body.health.model } : { status: 'ok' },
         );
       } else {
         setModelHealth({
@@ -166,6 +170,7 @@ export function App(): React.JSX.Element {
     setAnswer('');
     setStatus('');
     setActivity([]);
+    setPendingPermission(null);
     try {
       const res = await fetch(`${CORE_BASE}/v1/chat`, {
         method: 'POST',
@@ -201,6 +206,11 @@ export function App(): React.JSX.Element {
           }
           if (event.type === 'status') {
             setStatus(event.message);
+          } else if (event.type === 'permission.requested') {
+            setPendingPermission(event.request);
+            setStatus('Waiting for your approval…');
+          } else if (event.type === 'permission.resolved') {
+            setPendingPermission(null);
           } else if (event.type === 'text.delta') {
             text += event.text;
             setAnswer(text);
@@ -244,12 +254,41 @@ export function App(): React.JSX.Element {
     }
   }, [project, question]);
 
+  const onResolvePermission = useCallback(
+    async (decision: PermissionDecision) => {
+      if (!pendingPermission) return;
+      setResolvingPermission(true);
+      setError(null);
+      try {
+        const res = await fetch(`${CORE_BASE}/v1/permissions/${pendingPermission.id}/resolve`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ decision }),
+        });
+        const body = (await res.json()) as { error?: string; message?: string };
+        if (!res.ok) {
+          setError(body.message ?? body.error ?? 'Permission resolve failed');
+          return;
+        }
+        // Stream continues; panel clears on permission.resolved event.
+        if (decision === 'reject' || decision === 'cancel') {
+          setPendingPermission(null);
+        }
+      } catch {
+        setError('Core unreachable');
+      } finally {
+        setResolvingPermission(false);
+      }
+    },
+    [pendingPermission],
+  );
+
   return (
     <div className="layout">
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 1 — local chat + read-only sandbox</p>
+          <p className="phase">Fase 2 — permissions + controlled writes</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -268,10 +307,20 @@ export function App(): React.JSX.Element {
             {health.status === 'ok' && `Core online (v${health.version ?? '?'})`}
             {health.status === 'unreachable' && 'Core unreachable — run `pnpm dev:core`'}
           </p>
-          <p className="health" data-status={modelHealth.status === 'ok' ? 'ok' : modelHealth.status === 'down' ? 'unreachable' : 'unknown'}>
+          <p
+            className="health"
+            data-status={
+              modelHealth.status === 'ok'
+                ? 'ok'
+                : modelHealth.status === 'down'
+                  ? 'unreachable'
+                  : 'unknown'
+            }
+          >
             {modelHealth.status === 'unknown' && 'Model status unknown'}
             {modelHealth.status === 'ok' && `Model ready (${modelHealth.detail ?? 'local'})`}
-            {modelHealth.status === 'down' && `Model down — ${modelHealth.detail ?? 'check Ollama'}`}
+            {modelHealth.status === 'down' &&
+              `Model down — ${modelHealth.detail ?? 'check Ollama'}`}
           </p>
         </section>
 
@@ -349,6 +398,61 @@ export function App(): React.JSX.Element {
             <pre className="summary">{answer || status || (busy ? 'Thinking…' : '')}</pre>
           )}
         </section>
+
+        {pendingPermission && (
+          <section className="panel permission-panel" aria-label="Permission request">
+            <h2 className="panel-title">Permission required</h2>
+            <p className="permission-summary">{pendingPermission.actionSummary}</p>
+            <p className="muted">
+              Level {pendingPermission.level}
+              {pendingPermission.reversible ? ' · reversible' : ' · not easily reversible'}
+            </p>
+            {pendingPermission.affected.length > 0 && (
+              <p className="muted">Affected: {pendingPermission.affected.join(', ')}</p>
+            )}
+            {pendingPermission.preview && (
+              <pre className="permission-preview">{pendingPermission.preview}</pre>
+            )}
+            <div className="row">
+              <button
+                type="button"
+                disabled={resolvingPermission}
+                onClick={() => {
+                  void onResolvePermission('approve_once');
+                }}
+              >
+                Approve once
+              </button>
+              <button
+                type="button"
+                disabled={resolvingPermission}
+                onClick={() => {
+                  void onResolvePermission('approve_session');
+                }}
+              >
+                Approve for session
+              </button>
+              <button
+                type="button"
+                disabled={resolvingPermission}
+                onClick={() => {
+                  void onResolvePermission('reject');
+                }}
+              >
+                Reject
+              </button>
+              <button
+                type="button"
+                disabled={resolvingPermission}
+                onClick={() => {
+                  void onResolvePermission('cancel');
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        )}
 
         <section className="panel" aria-label="Tool activity">
           <h2 className="panel-title">Tool activity</h2>

@@ -46,9 +46,9 @@ Re-enable thinking only if you need higher-quality reasoning and accept the cost
 
 ## Env
 
-| Variable | Meaning |
-| --- | --- |
-| `JARVIS_MODEL_PROVIDER` | `ollama` (default) or `mock` |
-| `JARVIS_MODEL_PROFILE` | profile id (`jarvis-local` / `mock`) |
-| `OLLAMA_HOST` | Ollama base URL (default `http://127.0.0.1:11434`) |
-| `JARVIS_CORE_PORT` | Core port (default `4820`) |
+| Variable                | Meaning                                            |
+| ----------------------- | -------------------------------------------------- |
+| `JARVIS_MODEL_PROVIDER` | `ollama` (default) or `mock`                       |
+| `JARVIS_MODEL_PROFILE`  | profile id (`jarvis-local` / `mock`)               |
+| `OLLAMA_HOST`           | Ollama base URL (default `http://127.0.0.1:11434`) |
+| `JARVIS_CORE_PORT`      | Core port (default `4820`)                         |

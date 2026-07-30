@@ -73,7 +73,13 @@ export class MockProvider implements ModelProvider {
         type: 'text.delta',
         text: 'Based on the project files I consulted, this looks like a software workspace. (mock)',
       };
-      yield { type: 'usage', promptTokens: 10, completionTokens: 20, totalTokens: 30, latencyMs: 1 };
+      yield {
+        type: 'usage',
+        promptTokens: 10,
+        completionTokens: 20,
+        totalTokens: 30,
+        latencyMs: 1,
+      };
       yield { type: 'done', finishReason: 'stop' };
       return;
     }

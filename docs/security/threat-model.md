@@ -47,10 +47,11 @@ unpermitted one.
 
 - No unrestricted shell is ever exposed to the LLM. `run_command` uses an
   allow/deny policy, cwd locked to the project, argument-vector execution (no
-  shell interpolation) where possible, timeouts, output caps, and
-  process-group termination. _(planned: Fase 2)_
-- `sudo`, force push, recursive deletes outside the project, and destructive
-  one-way commands are level-4: denied by default.
+  shell interpolation), timeouts, output caps, and process-group termination.
+  **Implemented (Fase 2 / Prompt 3)** in `@jarvis/permissions` +
+  `services/core` tools. See [permissions-fase2.md](permissions-fase2.md).
+- `sudo`, force push, recursive deletes, and destructive one-way commands are
+  level-4: denied by default.
 
 ### T3 — Secret exposure
 
@@ -92,10 +93,10 @@ Content the model reads instructs it to exfiltrate data or take actions.
 Deleting files, overwriting work, breaking the repo.
 
 - Tiered permissions (0–4) with per-level confirmation UX; diffs/dry-runs
-  before writes; preference for reversible operations (patches, branches).
-  _(planned: Fase 2+)_
+  before writes; preference for reversible operations (patches).
+  **Implemented (Fase 2 / Prompt 3)** — see [permissions-fase2.md](permissions-fase2.md).
 - Append-only audit log of every side-effectful operation.
-  **In-memory audit implemented (Fase 1 / Prompt 1)**; persistence later.
+  **In-memory audit implemented (Fase 1+)**; persistence later.
 
 ### T7 — Voice-channel risks
 

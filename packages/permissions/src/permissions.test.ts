@@ -1,0 +1,193 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyCommand,
+  createPermissionEngine,
+  evaluateTool,
+  isHardDeniedCommand,
+  receiptCovers,
+  scopeMatches,
+} from './index.js';
+import type { ToolDeclaration } from '@jarvis/contracts';
+
+const writeDecl: ToolDeclaration = {
+  name: 'write_patch',
+  description: 'patch',
+  requiredLevel: 1,
+  reversible: true,
+  timeoutMs: 5000,
+  maxOutputBytes: 10_000,
+};
+
+const runDecl: ToolDeclaration = {
+  name: 'run_command',
+  description: 'run',
+  requiredLevel: 1,
+  reversible: true,
+  timeoutMs: 5000,
+  maxOutputBytes: 10_000,
+};
+
+describe('isHardDeniedCommand', () => {
+  it('blocks sudo, force push, shell meta, recursive rm', () => {
+    expect(isHardDeniedCommand(['sudo', 'ls'])).toBeTruthy();
+    expect(isHardDeniedCommand(['git', 'push', '--force'])).toBeTruthy();
+    expect(isHardDeniedCommand(['rm', '-rf', 'x'])).toBeTruthy();
+    expect(isHardDeniedCommand(['echo', 'a;b'])).toBeTruthy();
+    expect(isHardDeniedCommand(['sh', '-c', 'ls'])).toBeTruthy();
+  });
+});
+
+describe('classifyCommand', () => {
+  it('allows level-1 git status and pnpm test', () => {
+    expect(classifyCommand(['git', 'status']).tier).toBe(1);
+    expect(classifyCommand(['pnpm', 'test']).tier).toBe(1);
+  });
+
+  it('marks pnpm install as level 2', () => {
+    expect(classifyCommand(['pnpm', 'install']).tier).toBe(2);
+  });
+
+  it('denies unknown binaries', () => {
+    expect(classifyCommand(['curl', 'https://x']).tier).toBe(4);
+  });
+
+  // Regression: these all execute arbitrary code, so a level-1 "grouped
+  // confirmation" would let an innocuous-looking prompt escape the sandbox.
+  it('never puts arbitrary code execution at level 1', () => {
+    expect(classifyCommand(['node', 'script.js']).tier).toBe(2);
+    expect(classifyCommand(['pnpm', 'run', 'anything']).tier).toBe(2);
+    expect(classifyCommand(['npm', 'run', 'postinstall']).tier).toBe(2);
+    expect(classifyCommand(['pnpm', 'exec', 'whatever']).tier).toBe(2);
+  });
+
+  it('denies npx and friends until level 3 exists', () => {
+    for (const bin of ['npx', 'pnpx', 'bunx']) {
+      const c = classifyCommand([bin, 'cowsay', 'hi']);
+      expect(c.tier).toBe(4);
+      expect(c.reason).toMatch(/level 3/);
+    }
+  });
+
+  it('still allows plain level-1 tooling', () => {
+    expect(classifyCommand(['node', '--version']).tier).toBe(1);
+    expect(classifyCommand(['tsc', '--noEmit']).tier).toBe(1);
+    expect(classifyCommand(['pnpm', 'test']).tier).toBe(1);
+  });
+});
+
+describe('evaluateTool', () => {
+  it('evaluates write_patch', () => {
+    const r = evaluateTool(writeDecl, { path: 'src/a.ts', oldText: 'a', newText: 'b' });
+    expect(r.level).toBe(1);
+    expect(r.scope[0]).toBe('write:src/a.ts');
+  });
+
+  it('denies traversal write paths', () => {
+    const r = evaluateTool(writeDecl, { path: '../etc/passwd' });
+    expect(r.denied).toBeTruthy();
+  });
+
+  it('denies sudo via run_command', () => {
+    const r = evaluateTool(runDecl, { argv: ['sudo', 'ls'] });
+    expect(r.level).toBe(4);
+    expect(r.denied).toBeTruthy();
+  });
+});
+
+describe('scopeMatches / receiptCovers', () => {
+  it('matches write globs', () => {
+    expect(scopeMatches('write:src/**', 'write:src/a.ts')).toBe(true);
+    expect(scopeMatches('write:src/**', 'write:lib/a.ts')).toBe(false);
+  });
+
+  it('checks all requested scopes', () => {
+    expect(receiptCovers(['write:src/**'], ['write:src/a.ts'])).toBe(true);
+    expect(receiptCovers(['write:src/**'], ['write:src/a.ts', 'write:lib/b.ts'])).toBe(false);
+  });
+});
+
+describe('createPermissionEngine', () => {
+  const sessionId = '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f';
+  const projectId = '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f';
+
+  it('requires user resolve and stores session receipts', async () => {
+    const engine = createPermissionEngine();
+    const evaluation = evaluateTool(writeDecl, { path: 'src/a.ts' });
+    const { request, wait } = engine.createRequest({
+      sessionId,
+      projectId,
+      evaluation,
+      preview: 'diff preview',
+    });
+    expect(request.status).toBe('pending');
+    expect(engine.pending()).toHaveLength(1);
+
+    const outcome = engine.resolveRequest({
+      requestId: request.id,
+      decision: 'approve_session',
+      sessionId,
+    });
+    expect(outcome.receipt?.approvedBy).toBe('user');
+    const waited = await wait;
+    expect(waited.decision).toBe('approve_session');
+
+    // Second request covered by session receipt — auto-approved.
+    const second = engine.createRequest({
+      sessionId,
+      projectId,
+      evaluation: evaluateTool(writeDecl, { path: 'src/b.ts' }),
+    });
+    expect(second.request.status).toBe('approved');
+  });
+
+  // Regression: broadening a root-level file used to produce `write:/**`,
+  // a scope that matched nothing — so "approve for session" silently
+  // re-prompted for the very file the user had just approved.
+  it('session approval of a root-level file covers that file again', () => {
+    const engine = createPermissionEngine();
+    const evaluation = evaluateTool(writeDecl, { path: 'README.md' });
+    const { request } = engine.createRequest({ sessionId, projectId, evaluation });
+    const outcome = engine.resolveRequest({
+      requestId: request.id,
+      decision: 'approve_session',
+      sessionId,
+    });
+    expect(receiptCovers(outcome.receipt?.scope ?? [], ['write:README.md'])).toBe(true);
+    // ...and does not silently grant the rest of the project.
+    expect(receiptCovers(outcome.receipt?.scope ?? [], ['write:src/secret.ts'])).toBe(false);
+
+    const second = engine.createRequest({
+      sessionId,
+      projectId,
+      evaluation: evaluateTool(writeDecl, { path: 'README.md' }),
+    });
+    expect(second.request.status).toBe('approved');
+  });
+
+  it('rejects with session mismatch', () => {
+    const engine = createPermissionEngine();
+    const { request } = engine.createRequest({
+      sessionId,
+      projectId,
+      evaluation: evaluateTool(writeDecl, { path: 'a.ts' }),
+    });
+    expect(() =>
+      engine.resolveRequest({
+        requestId: request.id,
+        decision: 'approve_once',
+        sessionId: '00000000-0000-4000-8000-000000000099',
+      }),
+    ).toThrow(/Session mismatch/);
+  });
+
+  it('cannot create level-4 requests', () => {
+    const engine = createPermissionEngine();
+    expect(() =>
+      engine.createRequest({
+        sessionId,
+        projectId,
+        evaluation: evaluateTool(runDecl, { argv: ['sudo', 'ls'] }),
+      }),
+    ).toThrow();
+  });
+});

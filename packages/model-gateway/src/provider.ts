@@ -1,9 +1,4 @@
-import type {
-  ChatEvent,
-  ChatRequest,
-  ModelHealth,
-  ModelProfile,
-} from '@jarvis/contracts';
+import type { ChatEvent, ChatRequest, ModelHealth, ModelProfile } from '@jarvis/contracts';
 
 export interface ChatOptions {
   signal: AbortSignal;

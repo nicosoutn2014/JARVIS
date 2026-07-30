@@ -41,6 +41,8 @@ export const PermissionRequestSchema = z.object({
   expiresAt: z.union([z.literal('session-end'), z.iso.datetime()]),
   status: PermissionRequestStatusSchema,
   requestedAt: z.iso.datetime(),
+  /** Dry-run diff or command preview shown to the user before approval. */
+  preview: z.string().max(50_000).optional(),
 });
 
 /** Proof of an approval, persisted to the audit log. */
@@ -57,5 +59,6 @@ export const PermissionReceiptSchema = z.object({
 });
 
 export type PermissionLevel = z.infer<typeof PermissionLevelSchema>;
+export type PermissionRequestStatus = z.infer<typeof PermissionRequestStatusSchema>;
 export type PermissionRequest = z.infer<typeof PermissionRequestSchema>;
 export type PermissionReceipt = z.infer<typeof PermissionReceiptSchema>;

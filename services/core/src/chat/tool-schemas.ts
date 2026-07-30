@@ -29,6 +29,30 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
     },
     required: ['query'],
   },
+  write_patch: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Project-relative file path' },
+      oldText: { type: 'string', description: 'Exact unique text to replace' },
+      newText: { type: 'string', description: 'Replacement text' },
+      create: { type: 'boolean', description: 'If true, create a new file with content' },
+      content: { type: 'string', description: 'Full content when create=true' },
+    },
+    required: ['path'],
+  },
+  run_command: {
+    type: 'object',
+    properties: {
+      argv: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Argument vector only (no shell). e.g. ["pnpm","test"]. npx is not available, and running a script (node <file>, pnpm run <name>) needs a higher-impact approval than plain tooling.',
+      },
+      timeoutMs: { type: 'integer' },
+    },
+    required: ['argv'],
+  },
 };
 
 export function modelToolDefinitions(

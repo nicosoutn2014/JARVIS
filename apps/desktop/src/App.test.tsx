@@ -10,6 +10,6 @@ describe('App', () => {
     expect(html).toContain('Select project');
     expect(html).toContain('Tool activity');
     expect(html).toContain('Ask Jarvis');
-    expect(html).toContain('Fase 1');
+    expect(html).toContain('Fase 2');
   });
 });
