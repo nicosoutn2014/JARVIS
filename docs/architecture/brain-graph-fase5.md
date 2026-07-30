@@ -25,6 +25,21 @@ brain. Driven by real index data and real retrieval events — never invented pa
   `/v1/tasks` light the notes that were actually consulted. Highlights clear on
   `done`. No path is animated unless the core reported it.
 
+## Idle rotation
+
+The graph drifts slowly on its own (`useIdleRotation`) and holds still as soon as
+the cursor is over it, resuming ~0.9s after the pointer leaves.
+
+It pauses on pointer-enter, not only on drag: a cursor over the graph usually
+means the user is about to grab or click a node, and aiming at a moving target is
+unpleasant. A drag can travel outside the canvas, so an active gesture pins the
+pause independently of hover and both must finish before it resumes.
+
+Under `prefers-reduced-motion` it never rotates — continuous ambient motion is
+precisely what that setting asks us to skip. The decision lives in the pure
+`shouldRotate`, which is unit-tested; the delay is glue, verified by driving the
+UI.
+
 ## API
 
 | Method | Path              | Purpose                                     |

@@ -5,6 +5,7 @@ import type { ThreeEvent } from '@react-three/fiber';
 import type { BrainEdge, BrainNode } from '@jarvis/contracts';
 import type { Positions } from './useForceLayout.js';
 import type { QualitySettings } from './quality.js';
+import { useIdleRotation } from './useIdleRotation.js';
 
 export interface GraphCanvasProps {
   nodes: BrainNode[];
@@ -20,7 +21,14 @@ export interface GraphCanvasProps {
   resetToken: number;
 }
 
-function GraphScene(props: GraphCanvasProps): React.JSX.Element {
+interface SceneProps extends GraphCanvasProps {
+  autoRotate: boolean;
+  autoRotateSpeed: number;
+  onControlsStart: () => void;
+  onControlsEnd: () => void;
+}
+
+function GraphScene(props: SceneProps): React.JSX.Element {
   const {
     nodes,
     edges,
@@ -33,6 +41,10 @@ function GraphScene(props: GraphCanvasProps): React.JSX.Element {
     filterQuery,
     onSelect,
     resetToken,
+    autoRotate,
+    autoRotateSpeed,
+    onControlsStart,
+    onControlsEnd,
   } = props;
   const controls = useRef<{
     reset: () => void;
@@ -123,6 +135,10 @@ function GraphScene(props: GraphCanvasProps): React.JSX.Element {
         dampingFactor={0.08}
         maxDistance={80}
         minDistance={4}
+        autoRotate={autoRotate}
+        autoRotateSpeed={autoRotateSpeed}
+        onStart={onControlsStart}
+        onEnd={onControlsEnd}
       />
 
       {edges.map((e, i) => {
@@ -241,9 +257,10 @@ function FpsMeter({ onFps }: { onFps: (n: number) => void }): null {
 
 export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
   const [fps, setFps] = useState(0);
+  const rotation = useIdleRotation(props.quality.reducedMotion);
 
   return (
-    <div className="brain-canvas-wrap">
+    <div className="brain-canvas-wrap" {...rotation.containerHandlers}>
       <Canvas
         dpr={props.quality.dpr}
         camera={{ position: [0, 8, 28], fov: 50, near: 0.1, far: 200 }}
@@ -253,7 +270,13 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
         }}
       >
         <FpsMeter onFps={setFps} />
-        <GraphScene {...props} />
+        <GraphScene
+          {...props}
+          autoRotate={rotation.autoRotate}
+          autoRotateSpeed={rotation.autoRotateSpeed}
+          onControlsStart={rotation.onControlsStart}
+          onControlsEnd={rotation.onControlsEnd}
+        />
       </Canvas>
       <div className="brain-fps" aria-hidden="true">
         {fps > 0 ? `${String(Math.round(fps))} fps` : ''}
