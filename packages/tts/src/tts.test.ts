@@ -117,3 +117,152 @@ describe('KokoroProvider', () => {
     expect(Array.from(chunks[0]!)).toEqual([1, 2, 3, 4]);
   });
 });
+
+describe('speakRedactedBySentence lookahead', () => {
+  const profile = TtsProfileSchema.parse({
+    id: 'p',
+    displayName: 'p',
+    provider: 'mock',
+    voice: 'v',
+  });
+
+  /** Records when each sentence's synthesis starts, and how many run at once. */
+  function trackingProvider(synthMs = 30) {
+    const startOrder: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    return {
+      startOrder,
+      get maxInFlight() {
+        return maxInFlight;
+      },
+      provider: {
+        id: 'tracking',
+        health: () =>
+          Promise.resolve({
+            ok: true,
+            provider: 'mock' as const,
+            checkedAt: new Date().toISOString(),
+          }),
+        async *speak(sentence: string) {
+          startOrder.push(sentence);
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise((r) => setTimeout(r, synthMs));
+            yield { bytes: new Uint8Array([1, 2]), seq: 0 };
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      } as unknown as MockTtsProvider,
+    };
+  }
+
+  async function drain(
+    iterable: AsyncIterable<{ type: string; sentenceIndex: number }>,
+    perSentenceDelayMs = 0,
+  ): Promise<number[]> {
+    const order: number[] = [];
+    for await (const ev of iterable) {
+      if (ev.type === 'sentence.pcm') {
+        order.push(ev.sentenceIndex);
+        if (perSentenceDelayMs > 0) await new Promise((r) => setTimeout(r, perSentenceDelayMs));
+      }
+    }
+    return order;
+  }
+
+  const four = 'Uno uno. Dos dos. Tres tres. Cuatro cuatro.';
+
+  it('emits sentences in order', async () => {
+    const t = trackingProvider();
+    const order = await drain(
+      speakRedactedBySentence(t.provider, four, profile, {
+        signal: new AbortController().signal,
+      }),
+    );
+    expect(order).toEqual([0, 1, 2, 3]);
+  });
+
+  // Kokoro contends rather than pipelines, so overlapping requests made
+  // time-to-first-audio nearly 3x worse. Synthesis must stay serial.
+  it('never synthesizes two sentences at once', async () => {
+    const t = trackingProvider();
+    await drain(
+      speakRedactedBySentence(t.provider, four, profile, {
+        signal: new AbortController().signal,
+      }),
+      20,
+    );
+    expect(t.maxInFlight).toBe(1);
+  });
+
+  // The point of the feature: a slow listener must not stall synthesis.
+  it('keeps synthesizing while the listener is still playing', async () => {
+    const t = trackingProvider(10);
+    const iterable = speakRedactedBySentence(t.provider, four, profile, {
+      signal: new AbortController().signal,
+    });
+    const it2 = iterable[Symbol.asyncIterator]();
+    // Pull just the first sentence's audio, then wait without consuming more.
+    let ev = await it2.next();
+    while (!ev.done && ev.value.type !== 'sentence.pcm') ev = await it2.next();
+    await new Promise((r) => setTimeout(r, 80));
+    // Sentence 1 must already have been started by the producer.
+    expect(t.startOrder.length).toBeGreaterThanOrEqual(2);
+    await it2.return?.(undefined);
+  });
+
+  // Bounded, or a long reply would synthesize itself entirely up front.
+  it('stays within the lookahead window', async () => {
+    const t = trackingProvider(10);
+    const iterable = speakRedactedBySentence(t.provider, four, profile, {
+      signal: new AbortController().signal,
+    });
+    const it2 = iterable[Symbol.asyncIterator]();
+    let ev = await it2.next();
+    while (!ev.done && ev.value.type !== 'sentence.pcm') ev = await it2.next();
+    await new Promise((r) => setTimeout(r, 120));
+    // With one consumed and a lookahead of one, sentence 3 must not have begun.
+    expect(t.startOrder.length).toBeLessThanOrEqual(3);
+    await it2.return?.(undefined);
+  });
+
+  it('stops producing once cancelled', async () => {
+    const t = trackingProvider(10);
+    const ac = new AbortController();
+    const iterable = speakRedactedBySentence(t.provider, four, profile, { signal: ac.signal });
+    const it2 = iterable[Symbol.asyncIterator]();
+    let ev = await it2.next();
+    while (!ev.done && ev.value.type !== 'sentence.pcm') ev = await it2.next();
+    ac.abort();
+    await it2.return?.(undefined);
+    const started = t.startOrder.length;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(t.startOrder.length).toBe(started);
+  });
+
+  it('surfaces a synthesis failure instead of hanging', async () => {
+    const failing = {
+      id: 'failing',
+      health: () =>
+        Promise.resolve({
+          ok: true,
+          provider: 'mock' as const,
+          checkedAt: new Date().toISOString(),
+        }),
+      // eslint-disable-next-line @typescript-eslint/require-await
+      async *speak(sentence: string) {
+        if (sentence.startsWith('Dos')) throw new Error('synth_failed');
+        yield { bytes: new Uint8Array([1]), seq: 0 };
+      },
+    } as unknown as MockTtsProvider;
+
+    await expect(
+      drain(
+        speakRedactedBySentence(failing, four, profile, { signal: new AbortController().signal }),
+      ),
+    ).rejects.toThrow(/synth_failed/);
+  });
+});

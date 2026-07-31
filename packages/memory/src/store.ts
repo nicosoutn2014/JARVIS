@@ -72,6 +72,10 @@ export class MemoryStore {
   migrate(): void {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      -- Two connections to the same file are normal here: a second core
+      -- instance, or several in one test run. Without a busy timeout the
+      -- loser fails outright with "database is locked" instead of waiting.
+      PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS memories (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,

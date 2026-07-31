@@ -52,6 +52,30 @@ covers synthesizing _N+1_ and the voice stays continuous.
 
 Do not build the pipeline assuming the transport streams.
 
+### Producing ahead: serial, and decoupled from playback
+
+Sentence chunking alone is not enough, and the two obvious ways to extend it are
+both wrong. Measured on the same utterance (13.4 s of audio, four sentences):
+
+| Approach                                         | First audio | Silence between sentences |
+| ------------------------------------------------ | ----------- | ------------------------- |
+| Sentence-by-sentence, pulled by the consumer     | 3.5 s       | **10.5 s**                |
+| Requesting N+1 while N is still synthesizing     | **8.9 s**   | —                         |
+| Serial synthesis, produced ahead of the consumer | 3.5 s       | **0.6 s**                 |
+
+- **Do not overlap requests.** Kokoro does not pipeline; two in flight contend
+  and time-to-first-audio nearly tripled.
+- **Do not let the consumer pull synthesis.** In a pull-based generator,
+  sentence N+1 only starts once the consumer has finished draining N — and the
+  consumer is a realtime player, so that is one full sentence of silence before
+  every sentence. This is invisible to a test that drains as fast as it can,
+  which is why the first implementation looked fine.
+
+`speakRedactedBySentence` therefore runs its own producer loop: strictly one
+sentence at a time, continuing while earlier audio is still playing, bounded to
+one sentence ahead so a long reply is not synthesized up front and a cancel does
+not throw away much.
+
 ## Consequences
 
 - ADR 0003’s “ElevenLabs exception” is superseded: voice text no longer leaves

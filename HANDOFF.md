@@ -46,13 +46,13 @@ untrusted DATA.
 
 ## Open, not blocking Prompt 11
 
-- **TTS has no sentence lookahead.** Sentences are synthesized strictly
-  sequentially: measured starts at 3, 3307, 6289, 9064 ms for ~3.3 s of audio
-  each, so playing sentence N barely covers synthesizing N+1 — zero margin, and
-  it stalls under load. Synthesizing one sentence ahead is the fix
-  (`packages/tts/src/speak.ts`).
 - Cancelling speech mid-utterance still costs up to one sentence: Kokoro finishes
   what it already accepted (~2.9 s), which is server-side and not ours to cancel.
+- Tests must never write to the real data directory. `services/core` now sets
+  `JARVIS_DATA_DIR` to a temp dir in `vitest.setup.ts` for the whole run; a
+  review found 66 stray SQLite files in the developer's Application Support
+  folder because per-file redirection was forgotten in a new phase. Any new
+  package that opens a store needs the same setup.
 
 ## Non-negotiable
 
