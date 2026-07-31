@@ -8,6 +8,7 @@ import { TaskPlanSchema, VerificationResultSchema } from './agent.js';
 import { BrainIndexStatsSchema, BrainNodeSchema } from './brain.js';
 import { VoiceStateSchema, VoiceTimingSchema, VoiceUtteranceSchema } from './voice.js';
 import { TtsProviderIdSchema } from './tts.js';
+import { MemoryRecordSchema } from './memory.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -82,6 +83,10 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
     code: z.string().min(1),
     message: z.string().min(1),
   }),
+  z.object({ type: z.literal('memory.proposed'), memory: MemoryRecordSchema }),
+  z.object({ type: z.literal('memory.saved'), memory: MemoryRecordSchema }),
+  z.object({ type: z.literal('memory.updated'), memory: MemoryRecordSchema }),
+  z.object({ type: z.literal('memory.forgotten'), id: z.uuid() }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;

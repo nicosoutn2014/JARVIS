@@ -216,6 +216,44 @@ export function evaluateRunCommand(input: unknown): EvaluationResult {
   };
 }
 
+export function evaluateMemoryPropose(input: unknown): EvaluationResult {
+  if (typeof input !== 'object' || input === null) {
+    return {
+      level: 2,
+      scope: ['memory:propose'],
+      reversible: true,
+      affected: [],
+      actionSummary: 'Propose memory',
+      denied: 'Invalid memory proposal',
+    };
+  }
+  const body = input as {
+    content?: unknown;
+    kind?: unknown;
+    source?: unknown;
+    confidence?: unknown;
+    sensitivity?: unknown;
+  };
+  const content = typeof body.content === 'string' ? body.content : '';
+  const kind = typeof body.kind === 'string' ? body.kind : 'project';
+  const source = typeof body.source === 'string' ? body.source : '';
+  const confidence = typeof body.confidence === 'number' ? body.confidence : 0.5;
+  const sensitivity =
+    body.sensitivity === 'high_impact' || body.sensitivity === 'sensitive'
+      ? body.sensitivity
+      : 'normal';
+  const level: 1 | 2 =
+    sensitivity === 'high_impact' || sensitivity === 'sensitive' || confidence < 0.5 ? 2 : 1;
+  const preview = content.length > 120 ? `${content.slice(0, 117)}…` : content;
+  return {
+    level,
+    scope: [`memory:${kind}`],
+    reversible: true,
+    affected: source ? [source] : [],
+    actionSummary: `Remember (${kind}/${sensitivity}): ${preview}`,
+  };
+}
+
 export function evaluateTool(declaration: ToolDeclaration, input: unknown): EvaluationResult {
   if (declaration.requiredLevel === 4) {
     return {
@@ -233,6 +271,9 @@ export function evaluateTool(declaration: ToolDeclaration, input: unknown): Eval
   }
   if (declaration.name === 'run_command') {
     return evaluateRunCommand(input);
+  }
+  if (declaration.name === 'memory_propose') {
+    return evaluateMemoryPropose(input);
   }
 
   return {

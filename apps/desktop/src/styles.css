@@ -409,6 +409,49 @@ body {
   color: var(--ring-glow);
 }
 
+.memory-section {
+  margin-top: 0.85rem;
+}
+
+.memory-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.memory-item {
+  border-top: 1px solid rgb(126 231 255 / 12%);
+  padding-top: 0.5rem;
+}
+
+.memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+  font-size: 0.72rem;
+  margin-bottom: 0.25rem;
+}
+
+.memory-kind {
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ring-glow);
+}
+
+.memory-content {
+  margin: 0 0 0.4rem;
+  white-space: pre-wrap;
+  font-size: 0.88rem;
+}
+
+.row.gap {
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .jarvis-visual[data-voice='sleeping'] .ring {
   opacity: 0.45;
   animation-duration: 40s;

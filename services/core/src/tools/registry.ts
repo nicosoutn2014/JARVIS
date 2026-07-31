@@ -14,6 +14,8 @@ import { brainQueryTool } from './brain-query.js';
 import { brainNeighborsTool } from './brain-neighbors.js';
 import { brainPathTool } from './brain-path.js';
 import { brainSearchTool } from './brain-search.js';
+import { memorySearchTool, memoryProposeTool, previewMemoryPropose } from './memory.js';
+import { memoryForgetTool, memoryUpdateTool } from './memory-mutate.js';
 import type { AnyRegisteredTool, ToolInvokeResult } from './types.js';
 
 export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
@@ -27,6 +29,10 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     brainNeighborsTool,
     brainPathTool,
     brainSearchTool,
+    memorySearchTool,
+    memoryProposeTool,
+    memoryForgetTool,
+    memoryUpdateTool,
   ].map((t) => [t.declaration.name, t]),
 );
 
@@ -232,6 +238,16 @@ export async function invokeTool(options: {
     } else if (toolName === 'run_command') {
       const argv = (parsed.data as { argv: string[] }).argv;
       preview = await previewRunCommand(project.rootPath, argv);
+    } else if (toolName === 'memory_propose') {
+      preview = previewMemoryPropose(parsed.data);
+    } else if (toolName === 'memory_forget') {
+      const id = (parsed.data as { id: string }).id;
+      preview = `Forget memory ${id}`;
+    } else if (toolName === 'memory_update') {
+      const body = parsed.data as { id: string; content?: string; status?: string };
+      preview = `Update memory ${body.id}${body.status ? ` → ${body.status}` : ''}${
+        body.content ? `\n${body.content}` : ''
+      }`;
     }
 
     const { request, wait } = options.permissions.createRequest({

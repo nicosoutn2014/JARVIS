@@ -20,6 +20,9 @@ import { resolveContainedDirectory } from '@jarvis/project-sandbox';
 import { createVoiceRuntime, type VoiceRuntime } from './voice/runtime.js';
 import { attachVoiceWebSocket } from './voice/ws.js';
 import { createTtsRuntime, type TtsRuntime } from './tts/runtime.js';
+import { createMemoryRuntime } from './memory/runtime.js';
+import { projectMemoryScope, sessionMemoryScope, summarizeSessionTurns } from '@jarvis/memory';
+import { MemoryProposeInputSchema, type MemoryRecord } from '@jarvis/contracts';
 
 export interface CoreServerOptions {
   port: number;
@@ -107,6 +110,9 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export async function startCoreServer(options: CoreServerOptions): Promise<CoreServer> {
   const host = options.host ?? '127.0.0.1';
   const store = options.store ?? createCoreStore();
+  if (!store.memory) {
+    store.setMemory(await createMemoryRuntime());
+  }
   const model = options.model ?? createModelRuntime();
   const permissions = options.permissions ?? createPermissionEngine();
   const tts =
@@ -158,6 +164,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     shutdown: async (timeoutMs = 5000) => {
       await voice.shutdown();
       tts.stop();
+      store.memory?.shutdown();
       await voiceWs.close();
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -240,6 +247,7 @@ async function handleRequest(
         // without a brain proceeds silently. Discovery is quick; the index
         // itself runs detached, so this does not delay the response.
         const brain = await startBrainAutoMount(store, result.project);
+        await store.memory?.ensureProject(result.project.rootPath);
         sendJson(res, 200, {
           project: result.project,
           session: result.session,
@@ -392,6 +400,168 @@ async function handleRequest(
         sendJson(res, 400, { error: 'reindex_failed', message });
       }
       return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/memory') {
+      if (!store.project || !store.memory) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      await store.memory.ensureProject(store.project.rootPath);
+      const scope = projectMemoryScope(store.project.rootPath);
+      const includeArchived = url.includes('archived=1');
+      const status = includeArchived
+        ? (['active', 'pinned', 'archived'] as const)
+        : (['active', 'pinned'] as const);
+      const projectMemories = store.memory.project!.list({ scopes: [scope], status, limit: 100 });
+      const globalMemories = store.memory.global.list({
+        scopes: ['global'],
+        status,
+        limit: 50,
+      });
+      const working = store.chatHistory().map((m, i) => ({
+        kind: 'working' as const,
+        content: m.content,
+        source: `session turn ${String(Math.floor(i / 2) + 1)} (${m.role})`,
+        scope: store.session ? `session:${store.session.id}` : 'session',
+      }));
+      sendJson(res, 200, {
+        working,
+        project: projectMemories,
+        global: globalMemories,
+        path: store.memory.project!.indexPath,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/memory/search') {
+      if (!store.project || !store.memory) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const q = new URL(url, 'http://127.0.0.1').searchParams.get('q') ?? '';
+      if (q.trim() === '') {
+        sendJson(res, 400, { error: 'q_required' });
+        return;
+      }
+      const hits = await store.memory.searchProject(store.project.rootPath, q, {
+        limit: 20,
+        includeGlobal: true,
+      });
+      sendJson(res, 200, { hits });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/memory') {
+      if (!store.project || !store.session || !store.memory) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = MemoryProposeInputSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, { error: 'invalid_memory', message: parsed.error.message });
+        return;
+      }
+      const input = parsed.data;
+      const memory = await store.memory.saveForProject(store.project.rootPath, {
+        content: input.content,
+        kind: input.kind,
+        source: input.source,
+        confidence: input.confidence,
+        sensitivity: input.sensitivity,
+        status: 'active',
+        ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+        sessionId: store.session.id,
+        projectId: store.project.id,
+      });
+      const audit = store.appendAudit({
+        sessionId: store.session.id,
+        actor: 'user',
+        category: 'memory',
+        summary: `Saved ${input.kind} memory`,
+        data: { id: memory.id, source: memory.source },
+      });
+      sendJson(res, 200, {
+        memory,
+        events: [
+          { type: 'memory.saved', memory },
+          { type: 'audit.logged', entry: audit },
+        ],
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/memory/summarize') {
+      if (!store.project || !store.session || !store.memory) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const summary = summarizeSessionTurns(store.chatHistory());
+      if (!summary) {
+        sendJson(res, 400, { error: 'not_enough_history' });
+        return;
+      }
+      const memory = await store.memory.saveForProject(store.project.rootPath, {
+        content: summary,
+        kind: 'episodic',
+        source: `session summary ${store.session.id}`,
+        confidence: 0.6,
+        sensitivity: 'normal',
+        status: 'active',
+        sessionId: store.session.id,
+        projectId: store.project.id,
+        scope: sessionMemoryScope(store.session.id),
+      });
+      sendJson(res, 200, { memory, events: [{ type: 'memory.saved', memory }] });
+      return;
+    }
+
+    const memoryIdMatch = /^\/v1\/memory\/([0-9a-f-]{36})$/i.exec(pathOnly);
+    if (memoryIdMatch && store.project && store.memory) {
+      const id = memoryIdMatch[1]!;
+      await store.memory.ensureProject(store.project.rootPath);
+
+      if (req.method === 'PATCH') {
+        const body = (await readJsonBody(req)) as {
+          content?: unknown;
+          status?: unknown;
+          where?: unknown;
+        };
+        const where = body.where === 'global' ? 'global' : 'project';
+        const target = where === 'global' ? store.memory.global : store.memory.project!;
+        const patch: Partial<Pick<MemoryRecord, 'content' | 'status'>> = {};
+        if (typeof body.content === 'string' && body.content.trim() !== '') {
+          patch.content = body.content;
+        }
+        if (
+          body.status === 'active' ||
+          body.status === 'pinned' ||
+          body.status === 'archived'
+        ) {
+          patch.status = body.status;
+        }
+        const memory = target.update(id, patch);
+        if (!memory) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        sendJson(res, 200, { memory, events: [{ type: 'memory.updated', memory }] });
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        const body = (await readJsonBody(req).catch(() => ({}))) as { where?: unknown };
+        const where = body.where === 'global' ? 'global' : 'project';
+        const target = where === 'global' ? store.memory.global : store.memory.project!;
+        const ok = target.forget(id);
+        if (!ok) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        sendJson(res, 200, { forgotten: true, id, events: [{ type: 'memory.forgotten', id }] });
+        return;
+      }
     }
 
     if (req.method === 'GET' && pathOnly === '/v1/tools') {

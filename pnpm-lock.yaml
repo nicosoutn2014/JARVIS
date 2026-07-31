@@ -148,6 +148,28 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@24.13.3)(supports-color@7.2.0)
 
+  packages/memory:
+    dependencies:
+      '@jarvis/brain-index':
+        specifier: workspace:*
+        version: link:../brain-index
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      zod:
+        specifier: ^4.0.0
+        version: 4.4.3
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      typescript:
+        specifier: ^5.5.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.0
+        version: 3.2.7(@types/node@24.13.3)(supports-color@7.2.0)
+
   packages/model-gateway:
     dependencies:
       '@jarvis/contracts':
@@ -225,6 +247,9 @@ importers:
       '@jarvis/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@jarvis/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@jarvis/model-gateway':
         specifier: workspace:*
         version: link:../../packages/model-gateway

@@ -4,6 +4,7 @@ import { BrainGraphView, type BrainMountStatus } from './brain/BrainGraphView.js
 import { createVoiceCapture, type MicPermissionState } from './voice/capture.js';
 import { createPcmPlayer } from './voice/pcmPlayer.js';
 import { TtsPanel } from './tts/TtsPanel.js';
+import { MemoryPanel } from './memory/MemoryPanel.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 const CORE_WS = 'ws://127.0.0.1:4820/v1/voice/audio';
@@ -575,7 +576,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 7 — Kokoro TTS</p>
+          <p className="phase">Fase 8 — Persistent memory</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -727,6 +728,8 @@ export function App(): React.JSX.Element {
         </section>
 
         <TtsPanel busy={busy} />
+
+        <MemoryPanel busy={busy} hasProject={Boolean(project)} />
 
         <section className="panel" aria-label="Chat">
           <div className="row row-between">

@@ -21,6 +21,7 @@
     "@jarvis/contracts": "workspace:*",
     "@jarvis/audio": "workspace:*",
     "@jarvis/brain-index": "workspace:*",
+    "@jarvis/memory": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
     "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",

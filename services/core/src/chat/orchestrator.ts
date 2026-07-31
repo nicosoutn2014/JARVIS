@@ -2,6 +2,7 @@ import type { ChatEvent, ChatMessage, JarvisEvent, ModelProfile } from '@jarvis/
 import type { ModelProvider } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
 import type { Project } from '@jarvis/contracts';
+import { formatMemoriesForPrompt } from '@jarvis/memory';
 import type { CoreStore } from '../store.js';
 import { getAgentDefinition } from '../harness/registry.js';
 import { loadAgentPrompt } from '../agents/load.js';
@@ -25,6 +26,10 @@ export type StreamChatEvent =
       | { type: 'brain.node.read' }
       | { type: 'brain.indexed' }
       | { type: 'brain.invalidated' }
+      | { type: 'memory.proposed' }
+      | { type: 'memory.saved' }
+      | { type: 'memory.updated' }
+      | { type: 'memory.forgotten' }
     >
   | {
       type: 'model.usage';
@@ -63,7 +68,11 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
     ev.type === 'permission.receipt' ||
     ev.type === 'brain.node.read' ||
     ev.type === 'brain.indexed' ||
-    ev.type === 'brain.invalidated'
+    ev.type === 'brain.invalidated' ||
+    ev.type === 'memory.proposed' ||
+    ev.type === 'memory.saved' ||
+    ev.type === 'memory.updated' ||
+    ev.type === 'memory.forgotten'
   );
 }
 
@@ -86,9 +95,26 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       role: 'system',
       content: buildProjectContext(options.project.displayName, options.project.rootPath),
     },
-    ...(options.history ?? []),
-    { role: 'user', content: options.userMessage },
   ];
+
+  // Inject retrieved persistent memories as DATA (after project context, before history).
+  if (options.store.memory) {
+    try {
+      const memories = await options.store.memory.searchProject(
+        options.project.rootPath,
+        options.userMessage,
+        { limit: 8, includeGlobal: true },
+      );
+      const block = formatMemoriesForPrompt(memories);
+      if (block) {
+        messages.push({ role: 'system', content: block });
+      }
+    } catch {
+      // Memory retrieval must never block chat.
+    }
+  }
+
+  messages.push(...(options.history ?? []), { role: 'user', content: options.userMessage });
 
   yield { type: 'status', message: 'Contacting local model…' };
   const chatStarted = Date.now();

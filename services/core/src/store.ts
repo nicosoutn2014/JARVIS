@@ -3,6 +3,7 @@ import type { AuditEntry, ChatMessage, Project, Session } from '@jarvis/contract
 import { AuditEntrySchema } from '@jarvis/contracts';
 import type { BrainRuntime } from './brain/runtime.js';
 import { closeBrain } from './brain/runtime.js';
+import type { MemoryRuntime } from './memory/runtime.js';
 
 const MAX_AUDIT_ENTRIES = 500;
 
@@ -18,6 +19,8 @@ export interface CoreStore {
   project: Project | undefined;
   session: Session | undefined;
   brain: BrainRuntime | undefined;
+  /** Persistent memory (project + global). Working memory is chatHistory(). */
+  memory: MemoryRuntime | undefined;
   /** Set while auto-mount index runs; cleared when ready or failed. */
   pendingBrainPath: string | undefined;
   audit: AuditEntry[];
@@ -25,6 +28,7 @@ export interface CoreStore {
   clearProject(): void;
   setBrain(runtime: BrainRuntime): void;
   clearBrain(): void;
+  setMemory(runtime: MemoryRuntime): void;
   setPendingBrainPath(path: string | undefined): void;
   /**
    * Conversation turns for the active session. Only user and assistant text is
@@ -51,6 +55,7 @@ export function createCoreStore(): CoreStore {
     project: Project | undefined;
     session: Session | undefined;
     brain: BrainRuntime | undefined;
+    memory: MemoryRuntime | undefined;
     pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
@@ -58,6 +63,7 @@ export function createCoreStore(): CoreStore {
     project: undefined,
     session: undefined,
     brain: undefined,
+    memory: undefined,
     pendingBrainPath: undefined,
     audit: [],
     history: [],
@@ -84,6 +90,9 @@ export function createCoreStore(): CoreStore {
     get brain() {
       return state.brain;
     },
+    get memory() {
+      return state.memory;
+    },
     get pendingBrainPath() {
       return state.pendingBrainPath;
     },
@@ -94,6 +103,7 @@ export function createCoreStore(): CoreStore {
       closeBrain(state.brain);
       state.brain = undefined;
       state.pendingBrainPath = undefined;
+      state.memory?.closeProject();
       state.project = project;
       state.session = session;
       state.history = [];
@@ -102,6 +112,7 @@ export function createCoreStore(): CoreStore {
       closeBrain(state.brain);
       state.brain = undefined;
       state.pendingBrainPath = undefined;
+      state.memory?.closeProject();
       state.project = undefined;
       state.session = undefined;
       state.history = [];
@@ -128,6 +139,12 @@ export function createCoreStore(): CoreStore {
           selectedAt: state.project.selectedAt,
         };
       }
+    },
+    setMemory(runtime) {
+      if (state.memory && state.memory !== runtime) {
+        state.memory.shutdown();
+      }
+      state.memory = runtime;
     },
     setPendingBrainPath(path) {
       state.pendingBrainPath = path;

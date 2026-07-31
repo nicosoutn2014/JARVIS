@@ -1,5 +1,6 @@
 export {
   classifyCommand,
+  evaluateMemoryPropose,
   evaluateRunCommand,
   evaluateTool,
   evaluateWritePatch,

@@ -92,6 +92,44 @@ describe('evaluateTool', () => {
     expect(r.level).toBe(4);
     expect(r.denied).toBeTruthy();
   });
+
+  it('raises memory_propose to level 2 for sensitive / uncertain', () => {
+    const decl: ToolDeclaration = {
+      name: 'memory_propose',
+      description: 'propose',
+      requiredLevel: 1,
+      reversible: true,
+      timeoutMs: 5000,
+      maxOutputBytes: 10_000,
+    };
+    expect(
+      evaluateTool(decl, {
+        content: 'Always use pnpm',
+        kind: 'project',
+        source: 'user',
+        confidence: 0.9,
+        sensitivity: 'normal',
+      }).level,
+    ).toBe(1);
+    expect(
+      evaluateTool(decl, {
+        content: 'Store API keys in env',
+        kind: 'project',
+        source: 'uncertain',
+        confidence: 0.3,
+        sensitivity: 'normal',
+      }).level,
+    ).toBe(2);
+    expect(
+      evaluateTool(decl, {
+        content: 'Deploy without review',
+        kind: 'global',
+        source: 'model',
+        confidence: 0.9,
+        sensitivity: 'high_impact',
+      }).level,
+    ).toBe(2);
+  });
 });
 
 describe('scopeMatches / receiptCovers', () => {

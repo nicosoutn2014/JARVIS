@@ -8,6 +8,12 @@ import { AgentDefinitionSchema, type AgentDefinition } from '@jarvis/contracts';
  * delegation tools — recursive agent-to-agent calls are impossible by design.
  */
 const BRAIN_TOOLS = ['brain_query', 'brain_neighbors', 'brain_path', 'brain_search'] as const;
+const MEMORY_TOOLS = [
+  'memory_search',
+  'memory_propose',
+  'memory_forget',
+  'memory_update',
+] as const;
 
 const DEFINITIONS: AgentDefinition[] = [
   AgentDefinitionSchema.parse({
@@ -21,6 +27,7 @@ const DEFINITIONS: AgentDefinition[] = [
       'write_patch',
       'run_command',
       ...BRAIN_TOOLS,
+      ...MEMORY_TOOLS,
     ],
     maxSteps: 8,
     timeoutMs: 180_000,
@@ -36,6 +43,8 @@ const DEFINITIONS: AgentDefinition[] = [
       'write_patch',
       'run_command',
       ...BRAIN_TOOLS,
+      'memory_search',
+      'memory_propose',
     ],
     maxSteps: 10,
     timeoutMs: 240_000,
@@ -44,7 +53,7 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'architecture',
     purpose: 'Read-only architectural analysis of the active project.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', ...BRAIN_TOOLS],
+    allowedTools: ['list_files', 'read_file', 'search_text', ...BRAIN_TOOLS, 'memory_search'],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),
@@ -52,7 +61,15 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'documentation',
     purpose: 'Draft or update project documentation.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', 'write_patch', ...BRAIN_TOOLS],
+    allowedTools: [
+      'list_files',
+      'read_file',
+      'search_text',
+      'write_patch',
+      ...BRAIN_TOOLS,
+      'memory_search',
+      'memory_propose',
+    ],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),
