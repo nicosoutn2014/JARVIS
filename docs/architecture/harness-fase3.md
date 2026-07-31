@@ -35,7 +35,8 @@ recorded. Anything else is `unverifiable`, and the run's outcome is one of:
 | `unverified` | nothing failed, but nothing was proven either                     |
 
 Checkable forms: `file_exists:<path>`, `file_contains:<path>:<needle>`,
-`tool_used:<tool>`, `no_tool_errors`, and a bare relative path with an extension.
+`tool_used:<tool>`, `no_tool_errors`, `tests_passed`, `git_diff_recorded`,
+`git_diff_has_changes`, and a bare relative path with an extension.
 
 `assistant_mentions:` is deliberately **not** objective: it confirms the agent
 said something, which is not evidence the work happened. The planner prompt

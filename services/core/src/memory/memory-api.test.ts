@@ -80,9 +80,7 @@ describe('persistent memory API', () => {
       body: JSON.stringify({ path: projectDir }),
     });
 
-    const search = await fetch(
-      `${base2}/v1/memory/search?q=${encodeURIComponent('pnpm npm')}`,
-    );
+    const search = await fetch(`${base2}/v1/memory/search?q=${encodeURIComponent('pnpm npm')}`);
     expect(search.status).toBe(200);
     const hits = (await search.json()) as {
       hits: Array<{ content: string; source: string }>;

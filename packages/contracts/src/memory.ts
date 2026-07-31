@@ -8,13 +8,7 @@ export const MemoryKindSchema = z.enum(['working', 'episodic', 'project', 'globa
 
 export const MemorySensitivitySchema = z.enum(['normal', 'sensitive', 'high_impact']);
 
-export const MemoryStatusSchema = z.enum([
-  'pending',
-  'active',
-  'pinned',
-  'archived',
-  'forgotten',
-]);
+export const MemoryStatusSchema = z.enum(['pending', 'active', 'pinned', 'archived', 'forgotten']);
 
 export const MemoryRecordSchema = z.object({
   id: z.uuid(),

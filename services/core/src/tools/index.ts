@@ -29,5 +29,9 @@ export {
   MemoryForgetInputSchema,
   MemoryUpdateInputSchema,
 } from './memory-mutate.js';
+export { gitStatusTool, gitDiffTool, gitLogTool } from './git-read.js';
+export { createBranchTool, stageFilesTool, createCommitTool } from './git-write.js';
+export { runTestsTool } from './run-tests.js';
+export { startServiceTool, stopServiceTool, readServiceLogsTool } from './services.js';
 export { invokeTool, listToolDeclarations, toolRegistry } from './registry.js';
 export type { ToolInvokeResult, ToolContext, AnyRegisteredTool } from './types.js';

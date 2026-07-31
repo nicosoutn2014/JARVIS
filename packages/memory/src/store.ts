@@ -2,11 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  MemoryRecordSchema,
-  type MemoryRecord,
-  type MemorySensitivity,
-} from '@jarvis/contracts';
+import { MemoryRecordSchema, type MemoryRecord, type MemorySensitivity } from '@jarvis/contracts';
 import { toFtsMatch } from '@jarvis/brain-index';
 import { contentHash, globalMemoryPath, memoryPathForProject } from './paths.js';
 
@@ -165,11 +161,13 @@ export class MemoryStore {
     return rowToRecord(row);
   }
 
-  list(options: {
-    scopes?: readonly string[];
-    status?: readonly MemoryRecord['status'][];
-    limit?: number;
-  } = {}): MemoryRecord[] {
+  list(
+    options: {
+      scopes?: readonly string[];
+      status?: readonly MemoryRecord['status'][];
+      limit?: number;
+    } = {},
+  ): MemoryRecord[] {
     this.expireDue();
     const limit = options.limit ?? 100;
     const statuses = options.status ?? ['active', 'pinned'];
@@ -180,8 +178,7 @@ export class MemoryStore {
       sql += ` AND scope IN (${options.scopes.map(() => '?').join(',')})`;
       params.push(...options.scopes);
     }
-    sql +=
-      " ORDER BY CASE status WHEN 'pinned' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?";
+    sql += " ORDER BY CASE status WHEN 'pinned' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?";
     params.push(limit);
     const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToRecord);
@@ -227,7 +224,9 @@ export class MemoryStore {
 
   update(
     id: string,
-    patch: Partial<Pick<MemoryRecord, 'content' | 'source' | 'status' | 'confidence' | 'expiresAt'>>,
+    patch: Partial<
+      Pick<MemoryRecord, 'content' | 'source' | 'status' | 'confidence' | 'expiresAt'>
+    >,
   ): MemoryRecord | undefined {
     const current = this.get(id);
     if (!current || current.status === 'forgotten') return undefined;
@@ -235,8 +234,7 @@ export class MemoryStore {
     const content = patch.content ?? current.content;
     const source = patch.source ?? current.source;
     const hash = contentHash(content);
-    const expiresAt =
-      patch.expiresAt === undefined ? (current.expiresAt ?? null) : patch.expiresAt;
+    const expiresAt = patch.expiresAt === undefined ? (current.expiresAt ?? null) : patch.expiresAt;
     this.db
       .prepare(
         `UPDATE memories SET

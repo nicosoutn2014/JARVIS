@@ -7,9 +7,17 @@ import {
 } from '@jarvis/contracts';
 import { resolveContainedFile } from '@jarvis/project-sandbox';
 
+export interface ToolResultEvidence {
+  name: string;
+  status: string;
+  /** Parsed tool output when status=ok (may be truncated). */
+  output?: unknown;
+}
+
 export interface ExecutionEvidence {
   assistantText: string;
   toolNames: string[];
+  toolResults: ToolResultEvidence[];
   toolErrors: string[];
   deniedTools: string[];
   cancelled: boolean;
@@ -30,6 +38,9 @@ export interface ExecutionEvidence {
  * - `file_contains:<relpath>:<substring>`
  * - `tool_used:<toolName>`
  * - `no_tool_errors`
+ * - `tests_passed` — run_tests returned exitCode 0
+ * - `git_diff_recorded` — git_diff was invoked (evidence for post-change review)
+ * - `git_diff_has_changes` — last git_diff output was non-empty
  * - a bare project-relative path with an extension (treated as file_exists)
  *
  * Anything else — including `assistant_mentions:` — is `unverifiable`.
@@ -102,6 +113,56 @@ async function checkCriterion(
       evidence: used
         ? `${wanted} was invoked`
         : `tools invoked: ${evidence.toolNames.join(', ') || 'none'}`,
+    };
+  }
+
+  if (criterion === 'tests_passed') {
+    const results = evidence.toolResults.filter((t) => t.name === 'run_tests' && t.status === 'ok');
+    if (results.length === 0) {
+      return {
+        criterion,
+        status: 'unmet',
+        evidence: 'run_tests was not invoked successfully',
+      };
+    }
+    const last = results[results.length - 1]!;
+    const out = last.output as { passed?: unknown; exitCode?: unknown } | undefined;
+    const passed = out?.passed === true || out?.exitCode === 0;
+    return {
+      criterion,
+      status: passed ? 'met' : 'unmet',
+      evidence: passed
+        ? 'run_tests exitCode 0'
+        : `run_tests did not pass (exitCode=${String(typeof out?.exitCode === 'number' ? out.exitCode : 'unknown')})`,
+    };
+  }
+
+  if (criterion === 'git_diff_recorded') {
+    const used = evidence.toolNames.includes('git_diff');
+    return {
+      criterion,
+      status: used ? 'met' : 'unmet',
+      evidence: used ? 'git_diff was invoked' : 'git_diff was not invoked',
+    };
+  }
+
+  if (criterion === 'git_diff_has_changes') {
+    const diffs = evidence.toolResults.filter((t) => t.name === 'git_diff' && t.status === 'ok');
+    if (diffs.length === 0) {
+      return {
+        criterion,
+        status: 'unmet',
+        evidence: 'git_diff was not invoked successfully',
+      };
+    }
+    const last = diffs[diffs.length - 1]!;
+    const out = last.output as { hasChanges?: unknown; stdout?: unknown } | undefined;
+    const has =
+      out?.hasChanges === true || (typeof out?.stdout === 'string' && out.stdout.trim().length > 0);
+    return {
+      criterion,
+      status: has ? 'met' : 'unmet',
+      evidence: has ? 'git_diff reported changes' : 'git_diff was empty',
     };
   }
 

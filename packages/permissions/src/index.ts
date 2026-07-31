@@ -2,6 +2,7 @@ export {
   classifyCommand,
   evaluateMemoryPropose,
   evaluateRunCommand,
+  evaluateRunTests,
   evaluateTool,
   evaluateWritePatch,
   isHardDeniedCommand,

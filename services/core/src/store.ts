@@ -4,6 +4,7 @@ import { AuditEntrySchema } from '@jarvis/contracts';
 import type { BrainRuntime } from './brain/runtime.js';
 import { closeBrain } from './brain/runtime.js';
 import type { MemoryRuntime } from './memory/runtime.js';
+import { ServiceManager } from './dev/services.js';
 
 const MAX_AUDIT_ENTRIES = 500;
 
@@ -21,6 +22,8 @@ export interface CoreStore {
   brain: BrainRuntime | undefined;
   /** Persistent memory (project + global). Working memory is chatHistory(). */
   memory: MemoryRuntime | undefined;
+  /** Session-scoped long-running processes (not long-term memory). */
+  services: ServiceManager;
   /** Set while auto-mount index runs; cleared when ready or failed. */
   pendingBrainPath: string | undefined;
   audit: AuditEntry[];
@@ -56,6 +59,7 @@ export function createCoreStore(): CoreStore {
     session: Session | undefined;
     brain: BrainRuntime | undefined;
     memory: MemoryRuntime | undefined;
+    services: ServiceManager;
     pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
@@ -64,6 +68,7 @@ export function createCoreStore(): CoreStore {
     session: undefined,
     brain: undefined,
     memory: undefined,
+    services: new ServiceManager(),
     pendingBrainPath: undefined,
     audit: [],
     history: [],
@@ -93,6 +98,9 @@ export function createCoreStore(): CoreStore {
     get memory() {
       return state.memory;
     },
+    get services() {
+      return state.services;
+    },
     get pendingBrainPath() {
       return state.pendingBrainPath;
     },
@@ -104,6 +112,7 @@ export function createCoreStore(): CoreStore {
       state.brain = undefined;
       state.pendingBrainPath = undefined;
       state.memory?.closeProject();
+      state.services.shutdownAll();
       state.project = project;
       state.session = session;
       state.history = [];
@@ -113,6 +122,7 @@ export function createCoreStore(): CoreStore {
       state.brain = undefined;
       state.pendingBrainPath = undefined;
       state.memory?.closeProject();
+      state.services.shutdownAll();
       state.project = undefined;
       state.session = undefined;
       state.history = [];

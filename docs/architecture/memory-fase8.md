@@ -5,11 +5,11 @@ second store — it is the bounded chat history in `CoreStore` (plan §8).
 
 ## Storage
 
-| Kind | Where |
-| ---- | ----- |
-| `working` | `CoreStore.chatHistory()` — session only, cleared on project change |
-| `episodic` / `project` | `{jarvisDataDir}/memory/{indexKey}.sqlite` |
-| `global` | `{jarvisDataDir}/memory/global.sqlite` |
+| Kind                   | Where                                                               |
+| ---------------------- | ------------------------------------------------------------------- |
+| `working`              | `CoreStore.chatHistory()` — session only, cleared on project change |
+| `episodic` / `project` | `{jarvisDataDir}/memory/{indexKey}.sqlite`                          |
+| `global`               | `{jarvisDataDir}/memory/global.sqlite`                              |
 
 Never writes inside the user’s project tree (same precedent as the brain index).
 
@@ -22,25 +22,25 @@ Embeddings: `DisabledEmbeddingProvider` / `embeddingsEnabled() === false`.
 
 ## Tools
 
-| Tool | Level | Notes |
-| ---- | ----- | ----- |
-| `memory_search` | 0 | Project + global; pinned preferred |
-| `memory_propose` | 1–2 | Via `@jarvis/permissions`; sensitive/uncertain → L2 |
-| `memory_update` | 1 | Edit / pin / archive |
-| `memory_forget` | 1 | Soft-delete |
+| Tool             | Level | Notes                                               |
+| ---------------- | ----- | --------------------------------------------------- |
+| `memory_search`  | 0     | Project + global; pinned preferred                  |
+| `memory_propose` | 1–2   | Via `@jarvis/permissions`; sensitive/uncertain → L2 |
+| `memory_update`  | 1     | Edit / pin / archive                                |
+| `memory_forget`  | 1     | Soft-delete                                         |
 
 Chat injects retrieved memories as a system DATA block (after project context).
 
 ## API
 
-| Method | Path | Purpose |
-| ------ | ---- | ------- |
-| GET | `/v1/memory` | Working + project + global lists |
-| GET | `/v1/memory/search?q=` | FTS search |
-| POST | `/v1/memory` | User-initiated save |
-| POST | `/v1/memory/summarize` | Episodic summary from working turns |
-| PATCH | `/v1/memory/:id` | Edit / pin / archive |
-| DELETE | `/v1/memory/:id` | Forget |
+| Method | Path                   | Purpose                             |
+| ------ | ---------------------- | ----------------------------------- |
+| GET    | `/v1/memory`           | Working + project + global lists    |
+| GET    | `/v1/memory/search?q=` | FTS search                          |
+| POST   | `/v1/memory`           | User-initiated save                 |
+| POST   | `/v1/memory/summarize` | Episodic summary from working turns |
+| PATCH  | `/v1/memory/:id`       | Edit / pin / archive                |
+| DELETE | `/v1/memory/:id`       | Forget                              |
 
 ## Desktop
 

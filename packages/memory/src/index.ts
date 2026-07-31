@@ -10,10 +10,7 @@ export {
   jarvisDataDir,
   indexKeyForProject,
 } from './paths.js';
-export {
-  DisabledEmbeddingProvider,
-  embeddingsEnabled,
-} from './embeddings.js';
+export { DisabledEmbeddingProvider, embeddingsEnabled } from './embeddings.js';
 export type { EmbeddingProvider } from './embeddings.js';
 export {
   workingMemoriesFromHistory,

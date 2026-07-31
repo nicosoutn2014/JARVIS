@@ -5,18 +5,18 @@ Prompts in plan §16: **one prompt per session.**
 
 ## Current state (2026-07-30)
 
-**Fase 8 (Prompt 9) complete** — persistent memory with provenance.
+**Fase 9 (Prompt 10) complete** — git / tests / services workflow tools.
 
-- Working memory = existing `CoreStore` chat history (not a second store)
-- SQLite + FTS5 under `{jarvisDataDir}/memory/` (outside the project)
-- Tools: `memory_search` / `memory_propose` / `memory_update` / `memory_forget`
-- Propose gated by `@jarvis/permissions` (sensitive/uncertain → L2)
-- API: `/v1/memory*` + session summarize; chat injects retrieved DATA
-- Desktop: Memory panel (inspect / edit / pin / archive / forget)
-- Docs: [memory-fase8.md](docs/architecture/memory-fase8.md)
+- Tools: `git_status`, `git_diff`, `git_log`, `create_branch`, `stage_files`,
+  `create_commit`, `run_tests`, `start_service`, `stop_service`, `read_service_logs`
+- No push / force-push; exact argv in permission previews
+- Session `ServiceManager` (killed on project change); logs secret-redacted
+- Verifier: `tests_passed`, `git_diff_recorded`, `git_diff_has_changes`
+- Docs: [dev-workflow-fase9.md](docs/architecture/dev-workflow-fase9.md)
 
 Earlier:
 
+- Fase 8 — persistent memory ([memory-fase8.md](docs/architecture/memory-fase8.md))
 - Fase 7 — Kokoro TTS ([tts-fase7.md](docs/architecture/tts-fase7.md))
 - Fase 6 — voice input ([voice-fase6.md](docs/architecture/voice-fase6.md))
 - Fase 5 — R3F brain graph
@@ -38,12 +38,13 @@ your PATH with Homebrew's node@24 (this is what `init_jarvis` already does):
 export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 ```
 
-## Next: Prompt 10 (Fase 9) — Git, tests y servicios
+## Next: Prompt 11 (Fase 10) — Playwright bajo demanda
 
-Plan §16 Prompt 10. Development workflow tools (`git_status`, `git_diff`, …),
-test runners, and local service helpers — still LLM-proposes / user-approves.
+Plan §16 Prompt 11. On-demand Browser Agent: launch only when approved,
+isolated context, headed optional, guaranteed teardown, treat page content as
+untrusted DATA.
 
-## Open, not blocking Prompt 10
+## Open, not blocking Prompt 11
 
 - **TTS has no sentence lookahead.** Sentences are synthesized strictly
   sequentially: measured starts at 3, 3307, 6289, 9064 ms for ~3.3 s of audio
@@ -70,3 +71,4 @@ test runners, and local service helpers — still LLM-proposes / user-approves.
   so a `req.on('close')` listener never fires. This has now been the same bug
   twice (`/v1/chat`, `/v1/tts/speak`).
 - Memory DBs stay under `jarvisDataDir()` — never inside the project tree.
+- No git push / force-push until a later phase enables level 3+ network git.

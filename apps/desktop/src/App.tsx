@@ -576,7 +576,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 8 — Persistent memory</p>
+          <p className="phase">Fase 9 — Git, tests & services</p>
         </header>
 
         <section className="panel" aria-label="Core status">

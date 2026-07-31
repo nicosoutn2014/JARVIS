@@ -97,6 +97,7 @@ export async function* runAgentExecutor(
   const evidence: ExecutionEvidence = {
     assistantText: '',
     toolNames: [],
+    toolResults: [],
     toolErrors: [],
     deniedTools: [],
     cancelled: false,
@@ -237,10 +238,21 @@ export async function* runAgentExecutor(
 
       if (invoked.result.status === 'denied') {
         evidence.deniedTools.push(call.name);
+        evidence.toolResults.push({ name: call.name, status: 'denied' });
         stepOk = false;
       } else if (invoked.result.status !== 'ok') {
         evidence.toolErrors.push(`${call.name}: ${invoked.result.error ?? invoked.result.status}`);
+        evidence.toolResults.push({
+          name: call.name,
+          status: invoked.result.status,
+        });
         stepOk = false;
+      } else {
+        evidence.toolResults.push({
+          name: call.name,
+          status: 'ok',
+          output: invoked.result.output,
+        });
       }
 
       const resultPayload =

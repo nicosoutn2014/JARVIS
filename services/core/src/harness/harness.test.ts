@@ -117,6 +117,7 @@ describe('verifier', () => {
     const evidence: ExecutionEvidence = {
       assistantText: 'I reviewed permissions in the docs.',
       toolNames: ['read_file'],
+      toolResults: [{ name: 'read_file', status: 'ok' }],
       toolErrors: [],
       deniedTools: [],
       cancelled: false,
@@ -141,6 +142,7 @@ describe('verifier', () => {
     const evidence: ExecutionEvidence = {
       assistantText: 'Done. Validation was added and the tests pass.',
       toolNames: [],
+      toolResults: [],
       toolErrors: [],
       deniedTools: [],
       cancelled: false,
@@ -163,6 +165,7 @@ describe('verifier', () => {
     const evidence: ExecutionEvidence = {
       assistantText: 'I reviewed permissions.',
       toolNames: ['read_file'],
+      toolResults: [{ name: 'read_file', status: 'ok' }],
       toolErrors: [],
       deniedTools: [],
       cancelled: false,
@@ -185,6 +188,7 @@ describe('verifier', () => {
     const evidence: ExecutionEvidence = {
       assistantText: 'I created nope.txt.',
       toolNames: ['write_patch'],
+      toolResults: [{ name: 'write_patch', status: 'ok' }],
       toolErrors: [],
       deniedTools: [],
       cancelled: false,
@@ -205,6 +209,7 @@ describe('verifier', () => {
     });
     const base = {
       assistantText: 'I definitely used read_file.',
+      toolResults: [] as ExecutionEvidence['toolResults'],
       toolErrors: [],
       deniedTools: [],
       cancelled: false,
@@ -215,6 +220,42 @@ describe('verifier', () => {
     expect(lying.outcome).toBe('failed');
     const honest = await verifyPlan(root, plan, { ...base, toolNames: ['read_file'] });
     expect(honest.outcome).toBe('passed');
+  });
+
+  it('uses run_tests and git_diff tool outputs as evidence', async () => {
+    const { root } = await tempProject();
+    const plan = TaskPlanSchema.parse({
+      goal: 'Change and verify',
+      steps: [{ id: '1', title: 'work' }],
+      selectedAgent: 'coding',
+      successCriteria: ['tests_passed', 'git_diff_has_changes'],
+    });
+    const failed = await verifyPlan(root, plan, {
+      assistantText: 'tests pass',
+      toolNames: [],
+      toolResults: [],
+      toolErrors: [],
+      deniedTools: [],
+      cancelled: false,
+      stepsCompleted: 0,
+      maxStepsHit: false,
+    });
+    expect(failed.outcome).toBe('failed');
+
+    const passed = await verifyPlan(root, plan, {
+      assistantText: '',
+      toolNames: ['run_tests', 'git_diff'],
+      toolResults: [
+        { name: 'run_tests', status: 'ok', output: { passed: true, exitCode: 0 } },
+        { name: 'git_diff', status: 'ok', output: { hasChanges: true, stdout: 'diff --git a' } },
+      ],
+      toolErrors: [],
+      deniedTools: [],
+      cancelled: false,
+      stepsCompleted: 2,
+      maxStepsHit: false,
+    });
+    expect(passed.outcome).toBe('passed');
   });
 });
 

@@ -16,6 +16,22 @@ import { brainPathTool } from './brain-path.js';
 import { brainSearchTool } from './brain-search.js';
 import { memorySearchTool, memoryProposeTool, previewMemoryPropose } from './memory.js';
 import { memoryForgetTool, memoryUpdateTool } from './memory-mutate.js';
+import { gitStatusTool, gitDiffTool, gitLogTool } from './git-read.js';
+import {
+  createBranchTool,
+  stageFilesTool,
+  createCommitTool,
+  previewCreateBranch,
+  previewStageFiles,
+  previewCreateCommit,
+} from './git-write.js';
+import { runTestsTool, previewRunTests } from './run-tests.js';
+import {
+  startServiceTool,
+  stopServiceTool,
+  readServiceLogsTool,
+  previewStartService,
+} from './services.js';
 import type { AnyRegisteredTool, ToolInvokeResult } from './types.js';
 
 export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
@@ -33,6 +49,16 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     memoryProposeTool,
     memoryForgetTool,
     memoryUpdateTool,
+    gitStatusTool,
+    gitDiffTool,
+    gitLogTool,
+    createBranchTool,
+    stageFilesTool,
+    createCommitTool,
+    runTestsTool,
+    startServiceTool,
+    stopServiceTool,
+    readServiceLogsTool,
   ].map((t) => [t.declaration.name, t]),
 );
 
@@ -248,6 +274,18 @@ export async function invokeTool(options: {
       preview = `Update memory ${body.id}${body.status ? ` → ${body.status}` : ''}${
         body.content ? `\n${body.content}` : ''
       }`;
+    } else if (toolName === 'create_branch') {
+      preview = previewCreateBranch(parsed.data, project.rootPath);
+    } else if (toolName === 'stage_files') {
+      preview = await previewStageFiles(parsed.data, project.rootPath);
+    } else if (toolName === 'create_commit') {
+      preview = previewCreateCommit(parsed.data, project.rootPath);
+    } else if (toolName === 'run_tests') {
+      preview = await previewRunTests(project.rootPath, parsed.data);
+    } else if (toolName === 'start_service') {
+      preview = previewStartService(parsed.data, project.rootPath);
+    } else if (toolName === 'stop_service') {
+      preview = `stop_service ${(parsed.data as { id: string }).id}`;
     }
 
     const { request, wait } = options.permissions.createRequest({

@@ -8,12 +8,20 @@ import { AgentDefinitionSchema, type AgentDefinition } from '@jarvis/contracts';
  * delegation tools — recursive agent-to-agent calls are impossible by design.
  */
 const BRAIN_TOOLS = ['brain_query', 'brain_neighbors', 'brain_path', 'brain_search'] as const;
-const MEMORY_TOOLS = [
-  'memory_search',
-  'memory_propose',
-  'memory_forget',
-  'memory_update',
+const MEMORY_TOOLS = ['memory_search', 'memory_propose', 'memory_forget', 'memory_update'] as const;
+const DEV_TOOLS = [
+  'git_status',
+  'git_diff',
+  'git_log',
+  'create_branch',
+  'stage_files',
+  'create_commit',
+  'run_tests',
+  'start_service',
+  'stop_service',
+  'read_service_logs',
 ] as const;
+const DEV_READ_TOOLS = ['git_status', 'git_diff', 'git_log'] as const;
 
 const DEFINITIONS: AgentDefinition[] = [
   AgentDefinitionSchema.parse({
@@ -28,6 +36,7 @@ const DEFINITIONS: AgentDefinition[] = [
       'run_command',
       ...BRAIN_TOOLS,
       ...MEMORY_TOOLS,
+      ...DEV_TOOLS,
     ],
     maxSteps: 8,
     timeoutMs: 180_000,
@@ -45,6 +54,7 @@ const DEFINITIONS: AgentDefinition[] = [
       ...BRAIN_TOOLS,
       'memory_search',
       'memory_propose',
+      ...DEV_TOOLS,
     ],
     maxSteps: 10,
     timeoutMs: 240_000,
@@ -53,7 +63,14 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'architecture',
     purpose: 'Read-only architectural analysis of the active project.',
     modelProfileId: 'jarvis-local',
-    allowedTools: ['list_files', 'read_file', 'search_text', ...BRAIN_TOOLS, 'memory_search'],
+    allowedTools: [
+      'list_files',
+      'read_file',
+      'search_text',
+      ...BRAIN_TOOLS,
+      'memory_search',
+      ...DEV_READ_TOOLS,
+    ],
     maxSteps: 8,
     timeoutMs: 180_000,
   }),
@@ -69,6 +86,7 @@ const DEFINITIONS: AgentDefinition[] = [
       ...BRAIN_TOOLS,
       'memory_search',
       'memory_propose',
+      ...DEV_READ_TOOLS,
     ],
     maxSteps: 8,
     timeoutMs: 180_000,

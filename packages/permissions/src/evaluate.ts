@@ -254,6 +254,53 @@ export function evaluateMemoryPropose(input: unknown): EvaluationResult {
   };
 }
 
+export function evaluateRunTests(input: unknown): EvaluationResult {
+  const obj = (input ?? {}) as { argv?: unknown; script?: unknown };
+  const knownScripts = new Set(['test', 'test:unit', 'test:ci', 'vitest']);
+  if (Array.isArray(obj.argv) && obj.argv.length > 0) {
+    const argv = obj.argv.map(String);
+    const classified = classifyCommand(argv);
+    if (classified.tier === 4) {
+      return {
+        level: 4,
+        scope: [classified.scope],
+        reversible: false,
+        affected: [argv.join(' ')],
+        actionSummary: `Run tests: ${argv.join(' ')}`,
+        denied: classified.reason ?? 'Command denied',
+      };
+    }
+    const level = classified.tier === 1 ? 1 : 2;
+    return {
+      level,
+      scope: [classified.scope],
+      reversible: true,
+      affected: [argv.join(' ')],
+      actionSummary: `Run tests: ${argv.join(' ')}`,
+    };
+  }
+  if (typeof obj.script === 'string' && obj.script.length > 0) {
+    const level = knownScripts.has(obj.script) ? 1 : 2;
+    return {
+      level,
+      scope: [`exec:test-script:${obj.script}`],
+      reversible: true,
+      affected: [obj.script],
+      actionSummary:
+        level === 1
+          ? `Run known test script ${obj.script}`
+          : `Run unknown script ${obj.script} (confirm)`,
+    };
+  }
+  return {
+    level: 1,
+    scope: ['exec:run_tests:auto'],
+    reversible: true,
+    affected: [],
+    actionSummary: 'Run detected project tests',
+  };
+}
+
 export function evaluateTool(declaration: ToolDeclaration, input: unknown): EvaluationResult {
   if (declaration.requiredLevel === 4) {
     return {
@@ -274,6 +321,68 @@ export function evaluateTool(declaration: ToolDeclaration, input: unknown): Eval
   }
   if (declaration.name === 'memory_propose') {
     return evaluateMemoryPropose(input);
+  }
+  if (declaration.name === 'run_tests') {
+    return evaluateRunTests(input);
+  }
+  if (declaration.name === 'create_commit') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const raw = 'message' in body ? Reflect.get(body, 'message') : undefined;
+    const msg = typeof raw === 'string' ? raw.slice(0, 80) : '';
+    return {
+      level: 2,
+      scope: ['git:commit'],
+      reversible: false,
+      affected: msg ? [msg] : [],
+      actionSummary: `Create commit: ${msg || '(empty)'}`,
+    };
+  }
+  if (declaration.name === 'create_branch') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const raw = 'name' in body ? Reflect.get(body, 'name') : undefined;
+    const name = typeof raw === 'string' ? raw : '';
+    return {
+      level: 1,
+      scope: [`git:branch:${name}`],
+      reversible: true,
+      affected: name ? [name] : [],
+      actionSummary: `Create branch ${name}`,
+    };
+  }
+  if (declaration.name === 'stage_files') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const raw = 'paths' in body ? Reflect.get(body, 'paths') : undefined;
+    const paths = Array.isArray(raw) ? raw.map((p) => String(p)) : [];
+    return {
+      level: 1,
+      scope: paths.map((p) => `git:add:${p}`),
+      reversible: true,
+      affected: paths,
+      actionSummary: `Stage ${paths.join(', ') || 'files'}`,
+    };
+  }
+  if (declaration.name === 'start_service') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const raw = 'argv' in body ? Reflect.get(body, 'argv') : undefined;
+    const argv = Array.isArray(raw) ? raw.map((a) => String(a)) : [];
+    const classified = classifyCommand(argv);
+    if (classified.tier === 4) {
+      return {
+        level: 4,
+        scope: [classified.scope],
+        reversible: false,
+        affected: [argv.join(' ')],
+        actionSummary: `Start service: ${argv.join(' ')}`,
+        denied: classified.reason ?? 'Command denied',
+      };
+    }
+    return {
+      level: 2,
+      scope: [classified.scope],
+      reversible: true,
+      affected: [argv.join(' ')],
+      actionSummary: `Start service: ${argv.join(' ')}`,
+    };
   }
 
   return {

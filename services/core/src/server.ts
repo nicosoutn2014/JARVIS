@@ -165,6 +165,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
       await voice.shutdown();
       tts.stop();
       store.memory?.shutdown();
+      store.services.shutdownAll();
       await voiceWs.close();
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -534,11 +535,7 @@ async function handleRequest(
         if (typeof body.content === 'string' && body.content.trim() !== '') {
           patch.content = body.content;
         }
-        if (
-          body.status === 'active' ||
-          body.status === 'pinned' ||
-          body.status === 'archived'
-        ) {
+        if (body.status === 'active' || body.status === 'pinned' || body.status === 'archived') {
           patch.status = body.status;
         }
         const memory = target.update(id, patch);
