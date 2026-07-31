@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { assertLoopbackBaseUrl } from './loopback.js';
 import { KokoroProvider } from './kokoro.js';
 import { MockTtsProvider } from './mock.js';
-import { speakRedacted } from './speak.js';
+import { speakRedacted, speakRedactedBySentence } from './speak.js';
+import { splitSentences, spokenLead } from './sentences.js';
 
 describe('assertLoopbackBaseUrl', () => {
   it('accepts loopback hosts', () => {
@@ -16,6 +17,15 @@ describe('assertLoopbackBaseUrl', () => {
   });
 });
 
+describe('splitSentences', () => {
+  it('chunks by sentence for Kokoro playback', () => {
+    expect(splitSentences('Hello. World!')).toEqual(['Hello.', 'World!']);
+    // Trailing fragment without punctuation stays on the last sentence.
+    expect(splitSentences('Hello. World! Next')).toEqual(['Hello.', 'World! Next']);
+    expect(spokenLead('One. Two. Three.')).toBe('One.');
+  });
+});
+
 describe('MockTtsProvider', () => {
   it('yields audio and records redacted text via speakRedacted', async () => {
     const provider = new MockTtsProvider();
@@ -24,7 +34,7 @@ describe('MockTtsProvider', () => {
       displayName: 'Mock',
       provider: 'mock',
     });
-    const { chunks, redacted } = speakRedacted(
+    const { chunks, redacted, spokenText } = speakRedacted(
       provider,
       'Deploy with sk-abcdefghijklmnopqrstuvwxyz123456',
       profile,
@@ -34,8 +44,27 @@ describe('MockTtsProvider', () => {
     for await (const c of chunks) collected.push(c.bytes);
     expect(collected.length).toBe(1);
     expect(redacted).toBe(true);
+    expect(spokenText).toContain('[redacted]');
     expect(provider.lastSpoken).toContain('[redacted]');
     expect(provider.lastSpoken).not.toContain('sk-abc');
+  });
+
+  it('speaks sentence by sentence', async () => {
+    const provider = new MockTtsProvider();
+    const profile = TtsProfileSchema.parse({
+      id: 'mock',
+      displayName: 'Mock',
+      provider: 'mock',
+    });
+    const events: string[] = [];
+    for await (const ev of speakRedactedBySentence(provider, 'Hello there. Second line.', profile, {
+      signal: AbortSignal.timeout(2000),
+    })) {
+      events.push(ev.type);
+    }
+    expect(events.filter((t) => t === 'sentence.start')).toHaveLength(2);
+    expect(events.at(-1)).toBe('done');
+    expect(provider.speakCalls).toBe(2);
   });
 });
 

@@ -6,6 +6,8 @@ import { PermissionRequestSchema, PermissionReceiptSchema } from './permission.j
 import { AuditEntrySchema } from './audit.js';
 import { TaskPlanSchema, VerificationResultSchema } from './agent.js';
 import { BrainIndexStatsSchema, BrainNodeSchema } from './brain.js';
+import { VoiceStateSchema, VoiceTimingSchema, VoiceUtteranceSchema } from './voice.js';
+import { TtsProviderIdSchema } from './tts.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -37,6 +39,49 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('brain.indexed'), stats: BrainIndexStatsSchema }),
   z.object({ type: z.literal('brain.invalidated'), reason: z.string().min(1) }),
   z.object({ type: z.literal('brain.node.read'), node: BrainNodeSchema }),
+  z.object({
+    type: z.literal('voice.state'),
+    state: VoiceStateSchema,
+    detail: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('voice.wake'),
+    keyword: z.string().min(1),
+    confidence: z.number().min(0).max(1),
+    latencyMs: z.number().nonnegative(),
+  }),
+  z.object({ type: z.literal('voice.transcript'), utterance: VoiceUtteranceSchema }),
+  z.object({ type: z.literal('voice.timing'), timings: VoiceTimingSchema }),
+  z.object({
+    type: z.literal('voice.error'),
+    code: z.string().min(1),
+    message: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('tts.started'),
+    voice: z.string().min(1),
+    provider: TtsProviderIdSchema,
+    sampleRate: z.number().int().positive(),
+    sentenceCount: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal('tts.pcm'),
+    seq: z.number().int().nonnegative(),
+    sentenceIndex: z.number().int().nonnegative(),
+    /** int16le PCM, base64 — never logged. */
+    base64: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('tts.completed'),
+    latencyMs: z.number().nonnegative(),
+    sentences: z.number().int().nonnegative(),
+    redacted: z.boolean(),
+  }),
+  z.object({
+    type: z.literal('tts.error'),
+    code: z.string().min(1),
+    message: z.string().min(1),
+  }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;

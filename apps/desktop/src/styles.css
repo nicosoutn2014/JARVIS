@@ -390,6 +390,56 @@ body {
   text-shadow: 0 0 8px rgb(126 231 255 / 45%);
 }
 
+.voice-state-label {
+  position: absolute;
+  bottom: 18%;
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.mic-privacy {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.mic-privacy[data-active='true'] {
+  color: var(--ring-glow);
+}
+
+.jarvis-visual[data-voice='sleeping'] .ring {
+  opacity: 0.45;
+  animation-duration: 40s;
+}
+
+.jarvis-visual[data-voice='listening'] .ring-mid,
+.jarvis-visual[data-voice='awakening'] .ring-mid {
+  border-color: var(--ring-glow);
+  box-shadow: 0 0 28px rgb(126 231 255 / 35%);
+  animation-duration: 6s;
+}
+
+.jarvis-visual[data-voice='thinking'] .ring-inner,
+.jarvis-visual[data-voice='transcribing'] .ring-inner {
+  border-color: var(--ring);
+  animation-duration: 4s;
+}
+
+.jarvis-visual[data-voice='speaking'] .ring-outer {
+  border-color: var(--ring-glow);
+  animation-duration: 8s;
+}
+
+.jarvis-visual[data-voice='follow_up_window'] .ring {
+  opacity: 0.75;
+}
+
+.jarvis-visual[data-voice='error'] .ring {
+  border-color: var(--danger);
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);

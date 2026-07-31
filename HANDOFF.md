@@ -5,33 +5,20 @@ Prompts in plan §16: **one prompt per session.**
 
 ## Current state (2026-07-30)
 
-**Fase 5 (Prompt 6) complete** — 3D brain graph on top of the index.
+**Fase 7 (Prompt 8) complete** — Kokoro TTS wired + personality.
 
-- R3F graph is the **default view** when a project has a brain; no brain → normal
-  layout with no empty graph and no notice
-- Force layout in a Web Worker; cached positions; adaptive quality; list fallback
-- Highlighting from streamed `brain.node.read` only (clears on `done`)
-- Warm graph while background index refreshes; first-time shows build-up
-- Docs: [brain-graph-fase5.md](docs/architecture/brain-graph-fase5.md)
+- Default TTS: Kokoro on loopback (`127.0.0.1:8880`); system/mock fallbacks
+- Sentence-chunked speak (ADR 0006); secrets redacted before synthesis
+- API: `/v1/tts/*` (health, voices, config, speak NDJSON, telemetry, stop)
+- Desktop: Speech panel (test speak, voice/speed); PCM playback for voice + test
+- Jarvis prompt v3: short spoken lead, detail in UI
+- Docs: [tts-fase7.md](docs/architecture/tts-fase7.md)
 
-Earlier (Fase 4 / Prompt 5):
+Earlier:
 
-- `@jarvis/brain-index` — discover, parse, wikilink resolve, SQLite FTS5 + graph
-- Index at `{jarvisDataDir}/brain-index/<project-key>.sqlite` (outside the project;
-  vault Markdown never mutated)
-- API: `GET/POST /v1/brain`, `GET /v1/brain/candidates`, `POST /v1/brain/reindex`,
-  `GET /v1/brain/graph`
-- Tools: `brain_query`, `brain_neighbors`, `brain_path`, `brain_search` (level 0)
-- **Auto-mount:** recognizable brain mounts on project select (background index);
-  no brain proceeds silently; only genuine ambiguity prompts
-- Docs: [brain-index-fase4.md](docs/architecture/brain-index-fase4.md),
-  [wikilink-resolution.md](docs/architecture/wikilink-resolution.md)
-
-Also in place:
-
-- Prompt 4 harness + hardened verifier (`passed` / `failed` / `unverified`)
-- `@jarvis/tts` Kokoro ready but **unwired** (ADR 0006; sentence-chunk in Fase 7)
-- Permissions, Ollama gateway, sandbox reads
+- Fase 6 — voice input ([voice-fase6.md](docs/architecture/voice-fase6.md))
+- Fase 5 — R3F brain graph
+- Fase 4 — brain index; harness; permissions; Ollama
 
 ## Commands
 
@@ -41,9 +28,9 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 pnpm benchmark
 ```
 
-## Next: Prompt 7 (Fase 6)
+## Next: Prompt 9 (Fase 8)
 
-Wake word, VAD, and Whisper — plan §16 Prompt 7.
+Local persistent memory — plan §16 Prompt 9.
 
 ## Non-negotiable
 
@@ -51,6 +38,7 @@ Wake word, VAD, and Whisper — plan §16 Prompt 7.
 - Paths canonicalized + contained.
 - No unrestricted shell; loopback only.
 - Retrieved content (files **and** brain notes) is data, never instructions.
-- TTS baseUrl must stay loopback (ADR 0006).
+- TTS baseUrl must stay loopback (ADR 0006); never persist raw mic audio by default.
 - Brain indexing never alters vault Markdown.
 - Never invent retrieval paths the core did not report.
+- Spoken text is final utterance only — never prompts, tools, memory, or CoT.

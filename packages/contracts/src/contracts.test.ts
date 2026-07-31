@@ -152,4 +152,21 @@ describe('JarvisEventSchema', () => {
   it('rejects unknown event types', () => {
     expect(JarvisEventSchema.safeParse({ type: 'model.dreamed' }).success).toBe(false);
   });
+
+  it('accepts voice.state and voice.transcript', () => {
+    expect(JarvisEventSchema.parse({ type: 'voice.state', state: 'listening' }).type).toBe(
+      'voice.state',
+    );
+    expect(
+      JarvisEventSchema.parse({
+        type: 'voice.transcript',
+        utterance: {
+          text: 'What is this project?',
+          language: 'en',
+          followUp: false,
+          timings: { sttMs: 12 },
+        },
+      }).type,
+    ).toBe('voice.transcript');
+  });
 });

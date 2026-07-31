@@ -22,7 +22,8 @@ The user supplied an animated reference (HUD-style loader GIF) for the Jarvis vi
 
 - **Fase 0–1:** static/lightweight CSS version of the ring (no canvas, no WebGL).
 - **Fase 5+:** animated states, driven by real core events.
-- **Fase 7:** speaking/awakening animations synced with TTS.
+- **Fase 7:** speaking/awakening animations synced with TTS (wired — see
+  [tts-fase7.md](tts-fase7.md)).
 - Effects must be degradable (low-power mode, mobile client).
 
 Palette starting point (sampled from the reference):

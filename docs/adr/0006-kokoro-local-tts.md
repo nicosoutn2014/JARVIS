@@ -61,9 +61,9 @@ Do not build the pipeline assuming the transport streams.
 - Keychain storage for a TTS API key is unnecessary for the default path.
 - Operators must run a local Kokoro (or compatible) service for spoken replies;
   `system` / `mock` cover fallback and tests.
-- `@jarvis/tts` is a standalone package today: the provider is implemented and
-  verified against the real service, but nothing imports it. The core has no
-  TTS dependency and no `/v1/tts/*` route until Fase 7.
+- `@jarvis/tts` is wired into the core (`/v1/tts/*`) and the voice pipeline.
+  Config and telemetry live under the app data directory. Sentence-chunked
+  synthesis is required because Kokoro does not stream audio incrementally.
 - Package tests run against a fake loopback server so CI never depends on
   Kokoro. That means the real request contract is only exercised by hand — check
   it against a live service after changing the request shape.

@@ -7,5 +7,6 @@ export { KokoroProvider } from './kokoro.js';
 export type { KokoroProviderOptions } from './kokoro.js';
 export { MockTtsProvider } from './mock.js';
 export { SystemTtsProvider } from './system.js';
-export { speakRedacted } from './speak.js';
-export type { SpeakResult } from './speak.js';
+export { speakRedacted, speakRedactedBySentence } from './speak.js';
+export type { SpeakResult, SentenceSpeakEvent } from './speak.js';
+export { splitSentences, spokenLead } from './sentences.js';

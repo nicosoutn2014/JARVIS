@@ -19,14 +19,18 @@
   },
   "dependencies": {
     "@jarvis/contracts": "workspace:*",
+    "@jarvis/audio": "workspace:*",
     "@jarvis/brain-index": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
     "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",
+    "@jarvis/tts": "workspace:*",
+    "ws": "^8.18.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.0",
     "typescript": "^5.5.0",
     "vitest": "^3.0.0"
   }

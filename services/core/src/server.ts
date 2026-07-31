@@ -17,6 +17,9 @@ import { createCoreStore, type CoreStore } from './store.js';
 import { invokeTool, listToolDeclarations } from './tools/registry.js';
 import { discoverBrainCandidates } from '@jarvis/brain-index';
 import { resolveContainedDirectory } from '@jarvis/project-sandbox';
+import { createVoiceRuntime, type VoiceRuntime } from './voice/runtime.js';
+import { attachVoiceWebSocket } from './voice/ws.js';
+import { createTtsRuntime, type TtsRuntime } from './tts/runtime.js';
 
 export interface CoreServerOptions {
   port: number;
@@ -24,6 +27,10 @@ export interface CoreServerOptions {
   store?: CoreStore;
   model?: ModelRuntime;
   permissions?: PermissionEngine;
+  voice?: VoiceRuntime;
+  tts?: TtsRuntime;
+  /** When true, voice/TTS stacks prefer mocks (tests). */
+  forceMockVoice?: boolean;
 }
 
 export interface CoreServer {
@@ -32,6 +39,8 @@ export interface CoreServer {
   store: CoreStore;
   model: ModelRuntime;
   permissions: PermissionEngine;
+  voice: VoiceRuntime;
+  tts: TtsRuntime;
   shutdown: (timeoutMs?: number) => Promise<void>;
 }
 
@@ -58,7 +67,7 @@ function applyCors(req: IncomingMessage, res: ServerResponse): void {
   } else if (origin === undefined) {
     res.setHeader('access-control-allow-origin', '*');
   }
-  res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('access-control-allow-headers', 'content-type');
 }
 
@@ -100,10 +109,24 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
   const store = options.store ?? createCoreStore();
   const model = options.model ?? createModelRuntime();
   const permissions = options.permissions ?? createPermissionEngine();
+  const tts =
+    options.tts ??
+    (await createTtsRuntime({
+      ...(options.forceMockVoice !== undefined ? { forceMock: options.forceMockVoice } : {}),
+    }));
+  const voice =
+    options.voice ??
+    (await createVoiceRuntime({
+      store,
+      model,
+      permissions,
+      tts,
+      ...(options.forceMockVoice !== undefined ? { forceMock: options.forceMockVoice } : {}),
+    }));
   const startedAt = Date.now();
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, store, model, permissions, startedAt);
+    void handleRequest(req, res, store, model, permissions, voice, tts, startedAt);
   });
 
   const sockets = new Set<Socket>();
@@ -111,6 +134,8 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
   });
+
+  const voiceWs = attachVoiceWebSocket(server, voice);
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -128,7 +153,12 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     store,
     model,
     permissions,
+    voice,
+    tts,
     shutdown: async (timeoutMs = 5000) => {
+      await voice.shutdown();
+      tts.stop();
+      await voiceWs.close();
       const closed = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });
@@ -150,6 +180,8 @@ async function handleRequest(
   store: CoreStore,
   model: ModelRuntime,
   permissions: PermissionEngine,
+  voice: VoiceRuntime,
+  tts: TtsRuntime,
   startedAt: number,
 ): Promise<void> {
   applyCors(req, res);
@@ -650,6 +682,141 @@ async function handleRequest(
 
     if (req.method === 'GET' && pathOnly === '/v1/audit') {
       sendJson(res, 200, { entries: store.recentAudit() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/voice') {
+      sendJson(res, 200, await voice.getStatus());
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/voice/start') {
+      sendJson(res, 200, await voice.start());
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/voice/stop') {
+      sendJson(res, 200, await voice.stop());
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/voice/sleep') {
+      sendJson(res, 200, await voice.sleep());
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/voice/wake') {
+      // Dev/test inject — only works when the wake provider supports inject
+      // (mock). Never authorizes tools by itself.
+      const body = (await readJsonBody(req)) as { keyword?: unknown };
+      const keyword =
+        typeof body.keyword === 'string' && body.keyword.trim() !== ''
+          ? body.keyword.trim()
+          : 'hey jarvis';
+      voice.injectWake(keyword);
+      sendJson(res, 200, await voice.getStatus());
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/tts') {
+      const [config, health, voices, telemetry] = await Promise.all([
+        tts.getConfig(),
+        tts.health(),
+        tts.voices(),
+        tts.recentTelemetry(20),
+      ]);
+      sendJson(res, 200, { config, health, voices, telemetry });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/tts/health') {
+      sendJson(res, 200, await tts.health());
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/tts/voices') {
+      sendJson(res, 200, { voices: await tts.voices() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/tts/telemetry') {
+      sendJson(res, 200, { entries: await tts.recentTelemetry(100) });
+      return;
+    }
+
+    if (req.method === 'PUT' && pathOnly === '/v1/tts/config') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      try {
+        const config = await tts.setConfig({
+          ...(typeof body['provider'] === 'string' ? { provider: body['provider'] as never } : {}),
+          ...(typeof body['voice'] === 'string' ? { voice: body['voice'] } : {}),
+          ...(typeof body['speed'] === 'number' ? { speed: body['speed'] } : {}),
+          ...(typeof body['baseUrl'] === 'string' ? { baseUrl: body['baseUrl'] } : {}),
+        });
+        sendJson(res, 200, { config });
+      } catch (err: unknown) {
+        sendJson(res, 400, {
+          error: 'invalid_tts_config',
+          message: err instanceof Error ? err.message : 'invalid',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/tts/stop') {
+      tts.stop();
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/tts/speak') {
+      const body = (await readJsonBody(req)) as {
+        text?: unknown;
+        voice?: unknown;
+        speed?: unknown;
+      };
+      if (typeof body.text !== 'string' || body.text.trim() === '') {
+        sendJson(res, 400, { error: 'text_required' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      const ac = new AbortController();
+      // Must listen on the response: readJsonBody above already consumed `req`
+      // to completion, so `req` has emitted 'close' and a listener added here
+      // would never fire — leaving synthesis running for a client that hung up
+      // and occupying Kokoro for the next request. Same trap as /v1/chat.
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
+      try {
+        for await (const event of tts.speak(
+          {
+            text: body.text,
+            ...(typeof body.voice === 'string' ? { voice: body.voice } : {}),
+            ...(typeof body.speed === 'number' ? { speed: body.speed } : {}),
+          },
+          { signal: ac.signal },
+        )) {
+          if (!res.write(`${JSON.stringify(event)}\n`)) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+      } catch (err: unknown) {
+        if (!ac.signal.aborted) {
+          res.write(
+            `${JSON.stringify({
+              type: 'tts.error',
+              code: 'speak_failed',
+              message: err instanceof Error ? err.message : 'tts_failed',
+            })}\n`,
+          );
+        }
+      }
+      res.end();
       return;
     }
 

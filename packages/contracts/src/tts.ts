@@ -50,8 +50,31 @@ export const TtsSpeakRequestSchema = z.object({
   speed: z.number().min(0.25).max(4).optional(),
 });
 
+/** Persisted user preferences for the local TTS path (Fase 7). */
+export const TtsConfigSchema = z.object({
+  provider: TtsProviderIdSchema.default('kokoro'),
+  voice: z.string().min(1).default('bm_fable(1)+bm_lewis(1)'),
+  speed: z.number().min(0.25).max(4).default(1.3),
+  baseUrl: z.string().min(1).default('http://127.0.0.1:8880'),
+  updatedAt: z.iso.datetime().optional(),
+});
+
+/** Local usage / error telemetry — never includes spoken text or secrets. */
+export const TtsTelemetryEntrySchema = z.object({
+  at: z.iso.datetime(),
+  ok: z.boolean(),
+  provider: TtsProviderIdSchema,
+  voice: z.string().min(1),
+  latencyMs: z.number().nonnegative(),
+  sentences: z.number().int().nonnegative(),
+  redacted: z.boolean(),
+  error: z.string().optional(),
+});
+
 export type TtsProviderId = z.infer<typeof TtsProviderIdSchema>;
 export type TtsAudioFormat = z.infer<typeof TtsAudioFormatSchema>;
 export type TtsProfile = z.infer<typeof TtsProfileSchema>;
 export type TtsHealth = z.infer<typeof TtsHealthSchema>;
 export type TtsSpeakRequest = z.infer<typeof TtsSpeakRequestSchema>;
+export type TtsConfig = z.infer<typeof TtsConfigSchema>;
+export type TtsTelemetryEntry = z.infer<typeof TtsTelemetryEntrySchema>;

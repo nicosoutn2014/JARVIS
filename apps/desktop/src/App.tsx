@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JarvisEvent, PermissionRequest, Project } from '@jarvis/contracts';
+import type { JarvisEvent, PermissionRequest, Project, VoiceState } from '@jarvis/contracts';
 import { BrainGraphView, type BrainMountStatus } from './brain/BrainGraphView.js';
+import { createVoiceCapture, type MicPermissionState } from './voice/capture.js';
+import { createPcmPlayer } from './voice/pcmPlayer.js';
+import { TtsPanel } from './tts/TtsPanel.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
+const CORE_WS = 'ws://127.0.0.1:4820/v1/voice/audio';
 
 interface HealthState {
   status: 'unknown' | 'checking' | 'ok' | 'unreachable';
@@ -102,9 +106,16 @@ export function App(): React.JSX.Element {
   const [brainPath, setBrainPath] = useState<string | undefined>(undefined);
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<string[]>([]);
   const [highlightedIds, setHighlightedIds] = useState<string[]>([]);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>('sleeping');
+  const [micPermission, setMicPermission] = useState<MicPermissionState>('unknown');
+  const [lastTranscript, setLastTranscript] = useState<string | null>(null);
   // Aborting the fetch closes the request; the core sees it and cancels the
   // model call and any running tool.
   const chatAbort = useRef<AbortController | null>(null);
+  const voiceCapture = useRef<ReturnType<typeof createVoiceCapture> | null>(null);
+  const pcmPlayer = useRef(createPcmPlayer());
+  const ttsSampleRate = useRef(24_000);
 
   const checkCore = useCallback(async () => {
     setHealth({ status: 'checking' });
@@ -233,6 +244,96 @@ export function App(): React.JSX.Element {
     }, 700);
     return () => window.clearInterval(id);
   }, [brainStatus]);
+
+  const onVoiceEvent = useCallback((event: unknown) => {
+    if (!event || typeof event !== 'object') return;
+    const ev = event as Record<string, unknown>;
+    if (ev['type'] === 'voice.state' && typeof ev['state'] === 'string') {
+      setVoiceState(ev['state'] as VoiceState);
+    } else if (ev['type'] === 'voice.transcript') {
+      const utterance = ev['utterance'];
+      if (utterance && typeof utterance === 'object' && 'text' in utterance) {
+        const text = (utterance as { text?: unknown }).text;
+        if (typeof text === 'string') setLastTranscript(text);
+      }
+    } else if (ev['type'] === 'voice.error' && typeof ev['message'] === 'string') {
+      setError(ev['message']);
+    } else if (ev['type'] === 'tts.started' && typeof ev['sampleRate'] === 'number') {
+      ttsSampleRate.current = ev['sampleRate'];
+      pcmPlayer.current.reset();
+    } else if (ev['type'] === 'tts.pcm' && typeof ev['base64'] === 'string') {
+      pcmPlayer.current.enqueue(ev['base64'], ttsSampleRate.current);
+    }
+  }, []);
+
+  const startVoice = useCallback(async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/voice/start`, { method: 'POST' });
+      if (!res.ok) throw new Error('Voice start failed');
+      const body = (await res.json()) as { state?: VoiceState };
+      if (body.state) setVoiceState(body.state);
+      setVoiceEnabled(true);
+
+      voiceCapture.current?.stop();
+      voiceCapture.current = createVoiceCapture({
+        wsUrl: CORE_WS,
+        onEvent: onVoiceEvent,
+        onPermission: setMicPermission,
+        onError: (message) => setError(message),
+      });
+      await voiceCapture.current.start();
+    } catch (err: unknown) {
+      setVoiceEnabled(false);
+      setError(err instanceof Error ? err.message : 'Voice failed');
+    } finally {
+      setBusy(false);
+    }
+  }, [onVoiceEvent]);
+
+  const stopVoice = useCallback(async () => {
+    voiceCapture.current?.stop();
+    voiceCapture.current = null;
+    setBusy(true);
+    try {
+      await fetch(`${CORE_BASE}/v1/voice/stop`, { method: 'POST' });
+    } catch {
+      // core may be down
+    } finally {
+      setVoiceEnabled(false);
+      setVoiceState('sleeping');
+      setBusy(false);
+    }
+  }, []);
+
+  const injectWake = useCallback(async () => {
+    try {
+      await fetch(`${CORE_BASE}/v1/voice/wake`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ keyword: 'hey jarvis' }),
+      });
+    } catch {
+      setError('Core unreachable');
+    }
+  }, []);
+
+  const sleepVoice = useCallback(async () => {
+    try {
+      await fetch(`${CORE_BASE}/v1/voice/sleep`, { method: 'POST' });
+      setVoiceState('sleeping');
+    } catch {
+      setError('Core unreachable');
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      voiceCapture.current?.stop();
+      pcmPlayer.current.stop();
+    };
+  }, []);
 
   const onPickProject = useCallback(async () => {
     try {
@@ -474,7 +575,7 @@ export function App(): React.JSX.Element {
       <main className="content">
         <header className="header">
           <h1>Jarvis</h1>
-          <p className="phase">Fase 5 — brain graph</p>
+          <p className="phase">Fase 7 — Kokoro TTS</p>
         </header>
 
         <section className="panel" aria-label="Core status">
@@ -565,6 +666,67 @@ export function App(): React.JSX.Element {
             }}
           />
         )}
+
+        <section className="panel" aria-label="Voice">
+          <div className="row row-between">
+            <h2 className="panel-title">Voice</h2>
+            <span
+              className="mic-privacy"
+              data-active={voiceEnabled && micPermission === 'granted' ? 'true' : 'false'}
+              title="Microphone privacy indicator"
+            >
+              {voiceEnabled && micPermission === 'granted' ? 'Mic live' : 'Mic off'}
+            </span>
+          </div>
+          <p className="muted">
+            State: <strong>{voiceState}</strong>
+            {micPermission !== 'unknown' ? ` · permission ${micPermission}` : ''}
+          </p>
+          {lastTranscript && (
+            <p className="muted">
+              Heard: <em>{lastTranscript}</em>
+            </p>
+          )}
+          <div className="row">
+            {!voiceEnabled ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void startVoice();
+                }}
+              >
+                Enable mic
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void stopVoice();
+                }}
+              >
+                Disable mic
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!voiceEnabled || busy}
+              onClick={() => void injectWake()}
+            >
+              Simulate “Hey Jarvis”
+            </button>
+            <button
+              type="button"
+              disabled={!voiceEnabled || busy}
+              onClick={() => void sleepVoice()}
+            >
+              Sleep
+            </button>
+          </div>
+        </section>
+
+        <TtsPanel busy={busy} />
 
         <section className="panel" aria-label="Chat">
           <div className="row row-between">
@@ -710,11 +872,12 @@ export function App(): React.JSX.Element {
           </p>
         )}
       </main>
-      <aside className="jarvis-visual" aria-hidden="true">
+      <aside className="jarvis-visual" data-voice={voiceState} aria-hidden="true">
         <div className="ring ring-outer" />
         <div className="ring ring-mid" />
         <div className="ring ring-inner" />
         <span className="wordmark">J.A.R.V.I.S</span>
+        <span className="voice-state-label">{voiceState.replaceAll('_', ' ')}</span>
       </aside>
     </div>
   );
