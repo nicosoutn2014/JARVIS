@@ -1,0 +1,45 @@
+{
+  "profile": "clicknchef",
+  "timezone": "America/Argentina/Buenos_Aires",
+  "metrics": [
+    { "key": "app.downloads.total", "source": "play_store", "window": "lifetime" },
+    { "key": "app.reviews.new", "source": "stores", "window": "week" },
+    { "key": "bookings.created", "source": "mongo", "windows": ["day", "prior_day", "week", "prior_week", "month", "prior_month"] },
+    { "key": "bookings.completed", "source": "mongo", "windows": ["day", "week", "month"] },
+    { "key": "bookings.cancelled", "source": "mongo", "windows": ["day", "week", "month"] },
+    { "key": "bookings.payment_failed", "source": "mongo", "windows": ["day", "week", "month"] },
+    { "key": "bookings.conversion", "source": "mongo", "windows": ["day", "week", "month"] },
+    { "key": "revenue.bookings", "source": "mongo", "windows": ["day", "prior_day", "week", "prior_week", "month", "prior_month"] },
+    { "key": "revenue.aov", "source": "mongo", "windows": ["day", "week", "month"] },
+    { "key": "sentry.errors.new", "source": "sentry", "window": "day" },
+    { "key": "mail.received", "source": "imap", "window": "day" }
+  ],
+  "sources": {
+    "mongo": { "env": "CLICKNCHEF_MONGO_URI", "db": "clicknchef" },
+    "sentry": {
+      "env": "SENTRY_AUTH_TOKEN",
+      "org": "YOUR_SENTRY_ORG_SLUG",
+      "project": "YOUR_SENTRY_PROJECT_SLUG",
+      "environment": "production"
+    },
+    "play_store": { "env": "GOOGLE_PLAY_JSON", "package": "com.clicknchef" },
+    "app_store": {
+      "env": "ASC_KEY_ID",
+      "appId": "XXXXXXXXX",
+      "downloadsEstimate": 700
+    },
+    "imap": { "envPrefix": "STATS_IMAP_", "folder": "INBOX" }
+  },
+  "autonomy": {
+    "enabled": true,
+    "dryRun": true,
+    "sentryResolve": false,
+    "escalateP0": false,
+    "intervalMinutes": 60,
+    "quietHours": { "start": 22, "end": 8 },
+    "maxResolvesPerTick": 5,
+    "maxP0EscalationsPerDay": 3,
+    "unsolicitedBriefMaxPerHours": 4,
+    "briefAt": "09:30"
+  }
+}

@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import type { AuditEntry, ChatMessage, Project, Session } from '@jarvis/contracts';
-import { AuditEntrySchema } from '@jarvis/contracts';
+import type { AuditEntry, ChatMessage, JarvisEvent, Project, Session } from '@jarvis/contracts';
+import { AuditEntrySchema, SessionSchema } from '@jarvis/contracts';
 import type { BrainRuntime } from './brain/runtime.js';
 import { closeBrain } from './brain/runtime.js';
+import type { JobRuntime } from './jobs/runtime.js';
 import type { MemoryRuntime } from './memory/runtime.js';
 import { ServiceManager } from './dev/services.js';
+import { LOBBY_PROJECT_ID } from './project/lobby.js';
+import type { PlaybookDigest } from './project/playbook.js';
+import type { StatsRuntime } from './stats/runtime.js';
+import type { AutonomyRuntime } from './autonomy/runtime.js';
+import type { TtsRuntime } from './tts/runtime.js';
+import type { MailTriageSession } from './mail/triage.js';
 
 const MAX_AUDIT_ENTRIES = 500;
 
@@ -22,6 +29,20 @@ export interface CoreStore {
   brain: BrainRuntime | undefined;
   /** Persistent memory (project + global). Working memory is chatHistory(). */
   memory: MemoryRuntime | undefined;
+  /** Hot playbook digest for the mounted project (also pinned in memory). */
+  playbook: PlaybookDigest | undefined;
+  /** Last detected voice utterance language — drives project-ready TTS cue. */
+  lastVoiceLanguage: 'es' | 'en' | undefined;
+  /** Optional TTS handle (set by server) for project-ready cues. */
+  tts: TtsRuntime | undefined;
+  /** Background specialist jobs (async delegate). */
+  jobs: JobRuntime | undefined;
+  /** Project stats collectors + SQLite snapshots. */
+  stats: StatsRuntime | undefined;
+  /** Autonomous Tech Lead ledger + Sentry tick. */
+  autonomy: AutonomyRuntime | undefined;
+  /** In-memory support mail triage queue (voice ritual). */
+  mailTriage: MailTriageSession | undefined;
   /** Session-scoped long-running processes (not long-term memory). */
   services: ServiceManager;
   /** Set while auto-mount index runs; cleared when ready or failed. */
@@ -29,10 +50,22 @@ export interface CoreStore {
   audit: AuditEntry[];
   setProject(project: Project, session: Session): void;
   clearProject(): void;
+  /** Ensure a session exists for chat/voice even with no project mounted. */
+  ensureSession(): Session;
   setBrain(runtime: BrainRuntime): void;
   clearBrain(): void;
   setMemory(runtime: MemoryRuntime): void;
+  setPlaybook(digest: PlaybookDigest | undefined): void;
+  setLastVoiceLanguage(language: 'es' | 'en' | undefined): void;
+  setTts(tts: TtsRuntime | undefined): void;
+  setJobs(jobs: JobRuntime | undefined): void;
+  setStats(stats: StatsRuntime | undefined): void;
+  setAutonomy(autonomy: AutonomyRuntime | undefined): void;
+  setMailTriage(session: MailTriageSession | undefined): void;
   setPendingBrainPath(path: string | undefined): void;
+  /** Fan-out for job/TTS side-channel events (voice WS, etc.). */
+  subscribeEvents(listener: (event: JarvisEvent) => void): () => void;
+  emitEvent(event: JarvisEvent): void;
   /**
    * Conversation turns for the active session. Only user and assistant text is
    * kept — tool calls and their results are evidence for one turn, not working
@@ -40,6 +73,8 @@ export interface CoreStore {
    */
   chatHistory(): ChatMessage[];
   appendChatTurn(userMessage: string, assistantText: string): void;
+  /** Assistant-only notice (async job completion) — no synthetic user turn. */
+  appendAssistantNotice(text: string): void;
   clearChatHistory(): void;
   appendAudit(partial: {
     actor: AuditEntry['actor'];
@@ -59,19 +94,35 @@ export function createCoreStore(): CoreStore {
     session: Session | undefined;
     brain: BrainRuntime | undefined;
     memory: MemoryRuntime | undefined;
+    playbook: PlaybookDigest | undefined;
+    lastVoiceLanguage: 'es' | 'en' | undefined;
+    tts: TtsRuntime | undefined;
+    jobs: JobRuntime | undefined;
+    stats: StatsRuntime | undefined;
+    autonomy: AutonomyRuntime | undefined;
+    mailTriage: MailTriageSession | undefined;
     services: ServiceManager;
     pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
+    eventListeners: Set<(event: JarvisEvent) => void>;
   } = {
     project: undefined,
     session: undefined,
     brain: undefined,
     memory: undefined,
+    playbook: undefined,
+    lastVoiceLanguage: undefined,
+    tts: undefined,
+    jobs: undefined,
+    stats: undefined,
+    autonomy: undefined,
+    mailTriage: undefined,
     services: new ServiceManager(),
     pendingBrainPath: undefined,
     audit: [],
     history: [],
+    eventListeners: new Set(),
   };
 
   function trimHistory(): void {
@@ -98,6 +149,27 @@ export function createCoreStore(): CoreStore {
     get memory() {
       return state.memory;
     },
+    get playbook() {
+      return state.playbook;
+    },
+    get lastVoiceLanguage() {
+      return state.lastVoiceLanguage;
+    },
+    get tts() {
+      return state.tts;
+    },
+    get jobs() {
+      return state.jobs;
+    },
+    get stats() {
+      return state.stats;
+    },
+    get autonomy() {
+      return state.autonomy;
+    },
+    get mailTriage() {
+      return state.mailTriage;
+    },
     get services() {
       return state.services;
     },
@@ -111,6 +183,11 @@ export function createCoreStore(): CoreStore {
       closeBrain(state.brain);
       state.brain = undefined;
       state.pendingBrainPath = undefined;
+      state.playbook = undefined;
+      state.jobs?.clear();
+      state.stats?.clearProject();
+      state.autonomy?.clearProject();
+      state.mailTriage = undefined;
       state.memory?.closeProject();
       state.services.shutdownAll();
       state.project = project;
@@ -121,11 +198,32 @@ export function createCoreStore(): CoreStore {
       closeBrain(state.brain);
       state.brain = undefined;
       state.pendingBrainPath = undefined;
+      state.playbook = undefined;
+      state.jobs?.clear();
+      state.stats?.clearProject();
+      state.autonomy?.clearProject();
+      state.mailTriage = undefined;
       state.memory?.closeProject();
       state.services.shutdownAll();
       state.project = undefined;
-      state.session = undefined;
+      // Keep a lobby session so chat/voice can continue without a mount.
+      state.session = SessionSchema.parse({
+        id: randomUUID(),
+        projectId: LOBBY_PROJECT_ID,
+        startedAt: new Date().toISOString(),
+        status: 'active',
+      });
       state.history = [];
+    },
+    ensureSession() {
+      if (state.session) return state.session;
+      state.session = SessionSchema.parse({
+        id: randomUUID(),
+        projectId: state.project?.id ?? LOBBY_PROJECT_ID,
+        startedAt: new Date().toISOString(),
+        status: 'active',
+      });
+      return state.session;
     },
     setBrain(runtime) {
       if (state.brain && state.brain.store !== runtime.store) {
@@ -156,8 +254,50 @@ export function createCoreStore(): CoreStore {
       }
       state.memory = runtime;
     },
+    setPlaybook(digest) {
+      state.playbook = digest;
+    },
+    setLastVoiceLanguage(language) {
+      state.lastVoiceLanguage = language;
+    },
+    setTts(tts) {
+      state.tts = tts;
+    },
+    setJobs(jobs) {
+      state.jobs = jobs;
+    },
+    setStats(stats) {
+      if (state.stats && state.stats !== stats) {
+        state.stats.shutdown();
+      }
+      state.stats = stats;
+    },
+    setAutonomy(autonomy) {
+      if (state.autonomy && state.autonomy !== autonomy) {
+        state.autonomy.shutdown();
+      }
+      state.autonomy = autonomy;
+    },
+    setMailTriage(session) {
+      state.mailTriage = session;
+    },
     setPendingBrainPath(path) {
       state.pendingBrainPath = path;
+    },
+    subscribeEvents(listener) {
+      state.eventListeners.add(listener);
+      return () => {
+        state.eventListeners.delete(listener);
+      };
+    },
+    emitEvent(event) {
+      for (const listener of state.eventListeners) {
+        try {
+          listener(event);
+        } catch {
+          // listeners must not break emitters
+        }
+      }
     },
     chatHistory() {
       return [...state.history];
@@ -166,6 +306,12 @@ export function createCoreStore(): CoreStore {
       if (assistantText.trim() === '') return;
       state.history.push({ role: 'user', content: userMessage });
       state.history.push({ role: 'assistant', content: assistantText });
+      trimHistory();
+    },
+    appendAssistantNotice(text) {
+      const trimmed = text.trim();
+      if (trimmed === '') return;
+      state.history.push({ role: 'assistant', content: trimmed });
       trimHistory();
     },
     clearChatHistory() {

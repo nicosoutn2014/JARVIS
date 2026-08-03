@@ -9,6 +9,10 @@ import { BrainIndexStatsSchema, BrainNodeSchema } from './brain.js';
 import { VoiceStateSchema, VoiceTimingSchema, VoiceUtteranceSchema } from './voice.js';
 import { TtsProviderIdSchema } from './tts.js';
 import { MemoryRecordSchema } from './memory.js';
+import { JarvisJobSchema } from './job.js';
+import { StatsCardSchema, StatsSnapshotViewSchema } from './stats.js';
+import { MailDraftSchema, MailPreviewSchema } from './mail.js';
+import { AutonomyHudSchema } from './autonomy.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -18,6 +22,16 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.started'), session: SessionSchema }),
   z.object({ type: z.literal('session.ended'), session: SessionSchema }),
   z.object({ type: z.literal('project.selected'), project: ProjectSchema }),
+  z.object({
+    type: z.literal('project.ready'),
+    projectId: z.uuid(),
+    displayName: z.string().min(1),
+    playbook: z.object({
+      briefPath: z.string().optional(),
+      workflowCount: z.number().int().nonnegative(),
+      cache: z.enum(['hit', 'built', 'none']),
+    }),
+  }),
   z.object({ type: z.literal('tool.called'), call: ToolCallSchema }),
   z.object({ type: z.literal('tool.completed'), result: ToolResultSchema }),
   z.object({ type: z.literal('permission.requested'), request: PermissionRequestSchema }),
@@ -83,10 +97,59 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
     code: z.string().min(1),
     message: z.string().min(1),
   }),
+  /** Barge-in / explicit cancel — desktop must stop PCM playback immediately. */
+  z.object({ type: z.literal('tts.cancel') }),
   z.object({ type: z.literal('memory.proposed'), memory: MemoryRecordSchema }),
   z.object({ type: z.literal('memory.saved'), memory: MemoryRecordSchema }),
   z.object({ type: z.literal('memory.updated'), memory: MemoryRecordSchema }),
   z.object({ type: z.literal('memory.forgotten'), id: z.uuid() }),
+  z.object({
+    type: z.literal('browser.closed'),
+    sessionId: z.uuid(),
+    urlsVisited: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal('agent.delegated'),
+    agentId: z.string().min(1),
+    goal: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('agent.completed'),
+    agentId: z.string().min(1),
+    ok: z.boolean(),
+    summary: z.string().optional(),
+  }),
+  z.object({ type: z.literal('job.queued'), job: JarvisJobSchema }),
+  z.object({ type: z.literal('job.started'), job: JarvisJobSchema }),
+  z.object({ type: z.literal('job.completed'), job: JarvisJobSchema }),
+  z.object({ type: z.literal('job.failed'), job: JarvisJobSchema }),
+  z.object({
+    type: z.literal('stats.collect.started'),
+    projectId: z.uuid(),
+  }),
+  z.object({
+    type: z.literal('stats.collected'),
+    projectId: z.uuid(),
+    collectedAt: z.string(),
+    ok: z.boolean(),
+    metricCount: z.number().int().nonnegative(),
+  }),
+  z.object({ type: z.literal('stats.card'), card: StatsCardSchema }),
+  z.object({ type: z.literal('stats.hud.clear') }),
+  z.object({
+    type: z.literal('stats.hud.focus'),
+    cardId: z.string().min(1).max(80),
+  }),
+  z.object({
+    type: z.literal('stats.brief'),
+    snapshot: StatsSnapshotViewSchema,
+  }),
+  z.object({ type: z.literal('mail.draft'), draft: MailDraftSchema }),
+  z.object({ type: z.literal('mail.draft.clear') }),
+  z.object({ type: z.literal('mail.preview'), preview: MailPreviewSchema }),
+  z.object({ type: z.literal('mail.preview.clear') }),
+  z.object({ type: z.literal('autonomy.hud'), hud: AutonomyHudSchema }),
+  z.object({ type: z.literal('autonomy.hud.clear') }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;

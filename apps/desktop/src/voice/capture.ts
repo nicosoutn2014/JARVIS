@@ -12,6 +12,8 @@ export interface VoiceCapture {
   start: () => Promise<void>;
   stop: () => void;
   permission: () => MicPermissionState;
+  /** JSON control frame to the voice WS (e.g. tts.playback.done). */
+  sendControl: (msg: Record<string, unknown>) => void;
 }
 
 export function createVoiceCapture(options: {
@@ -121,6 +123,14 @@ export function createVoiceCapture(options: {
     start,
     stop,
     permission: () => permission,
+    sendControl(msg) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify(msg));
+      } catch {
+        // ignore
+      }
+    },
   };
 }
 

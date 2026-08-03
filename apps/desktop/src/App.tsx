@@ -1,10 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JarvisEvent, PermissionRequest, Project, VoiceState } from '@jarvis/contracts';
+import type {
+  BackgroundJob,
+  JarvisEvent,
+  JarvisJob,
+  AutonomyHud as AutonomyHudData,
+  MailDraft,
+  MailPreview,
+  PermissionRequest,
+  Project,
+  StatsCard,
+  VoiceState,
+  VoiceStatus,
+} from '@jarvis/contracts';
 import { BrainGraphView, type BrainMountStatus } from './brain/BrainGraphView.js';
 import { createVoiceCapture, type MicPermissionState } from './voice/capture.js';
 import { createPcmPlayer } from './voice/pcmPlayer.js';
+import { speakViaHttp } from './voice/speakHttp.js';
+import { SpeakingHalo } from './voice/SpeakingHalo.js';
 import { TtsPanel } from './tts/TtsPanel.js';
 import { MemoryPanel } from './memory/MemoryPanel.js';
+import { DevicesPanel } from './devices/DevicesPanel.js';
+import { LanPairingButton } from './devices/LanPairingButton.js';
+import { ProjectBrowser } from './project/ProjectBrowser.js';
+import { ChatMarkdown } from './chat/ChatMarkdown.js';
+import { AgentRoster, type AgentInfo } from './agents/AgentRoster.js';
+import { StatsHud, useStatsHudState } from './stats/StatsHud.js';
+import { BackgroundJobsStrip } from './stats/BackgroundJobsStrip.js';
+import { MailDraftHud } from './mail/MailDraftHud.js';
+import { MailPreviewHud } from './mail/MailPreviewHud.js';
+import { AutonomyHud } from './autonomy/AutonomyHud.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 const CORE_WS = 'ws://127.0.0.1:4820/v1/voice/audio';
@@ -21,7 +45,7 @@ interface ModelHealthState {
 
 interface ActivityItem {
   id: string;
-  kind: 'tool' | 'summary' | 'error' | 'plan' | 'step' | 'verify';
+  kind: 'tool' | 'summary' | 'error' | 'plan' | 'step' | 'verify' | 'agent';
   title: string;
   detail?: string;
   status?: string;
@@ -93,7 +117,6 @@ export function App(): React.JSX.Element {
   const [health, setHealth] = useState<HealthState>({ status: 'unknown' });
   const [modelHealth, setModelHealth] = useState<ModelHealthState>({ status: 'unknown' });
   const [project, setProject] = useState<Project | null>(null);
-  const [pathFallback, setPathFallback] = useState('');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [status, setStatus] = useState('');
@@ -111,12 +134,109 @@ export function App(): React.JSX.Element {
   const [voiceState, setVoiceState] = useState<VoiceState>('sleeping');
   const [micPermission, setMicPermission] = useState<MicPermissionState>('unknown');
   const [lastTranscript, setLastTranscript] = useState<string | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [transcript, setTranscript] = useState<Array<{ role: string; content: string }>>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<JarvisJob[]>([]);
+  const [backgroundJobs, setBackgroundJobs] = useState<BackgroundJob[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const statsHud = useStatsHudState();
+  const [mailDraft, setMailDraft] = useState<MailDraft | null>(null);
+  const [mailPreview, setMailPreview] = useState<MailPreview | null>(null);
+  const [autonomyHud, setAutonomyHud] = useState<AutonomyHudData | null>(null);
+  /** Halo while TTS plays (voice pipeline or HTTP speak with mic off). */
+  const [ttsHalo, setTtsHalo] = useState(false);
+  const haloDrainTimer = useRef<number | null>(null);
   // Aborting the fetch closes the request; the core sees it and cancels the
   // model call and any running tool.
   const chatAbort = useRef<AbortController | null>(null);
   const voiceCapture = useRef<ReturnType<typeof createVoiceCapture> | null>(null);
   const pcmPlayer = useRef(createPcmPlayer());
+  /** Job ids whose completion cue was already spoken (WS or HTTP poll). */
+  const announcedJobs = useRef(new Set<string>());
   const ttsSampleRate = useRef(24_000);
+  /** Bumps on each tts.started so a late whenDrained from a cue cannot notify done. */
+  const ttsGeneration = useRef(0);
+
+  const refreshVoiceStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/voice`);
+      if (!res.ok) return;
+      setVoiceStatus((await res.json()) as VoiceStatus);
+    } catch {
+      // core down
+    }
+  }, []);
+
+  const beginTtsHalo = useCallback(() => {
+    if (haloDrainTimer.current !== null) {
+      window.clearTimeout(haloDrainTimer.current);
+      haloDrainTimer.current = null;
+    }
+    setTtsHalo(true);
+  }, []);
+
+  const endTtsHalo = useCallback(() => {
+    if (haloDrainTimer.current !== null) {
+      window.clearTimeout(haloDrainTimer.current);
+    }
+    const tick = (): void => {
+      if (pcmPlayer.current.getLevel() > 0.04) {
+        haloDrainTimer.current = window.setTimeout(tick, 90);
+        return;
+      }
+      haloDrainTimer.current = null;
+      setTtsHalo(false);
+    };
+    haloDrainTimer.current = window.setTimeout(tick, 100);
+  }, []);
+
+  const speakCue = useCallback(
+    async (text: string) => {
+      await speakViaHttp(text, pcmPlayer.current, {
+        onStarted: beginTtsHalo,
+        onCompleted: endTtsHalo,
+      });
+    },
+    [beginTtsHalo, endTtsHalo],
+  );
+
+  const refreshAgents = useCallback(async () => {
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/agents`);
+      if (!res.ok) return;
+      const body = (await res.json()) as {
+        agents?: Array<{
+          id: string;
+          displayName?: string;
+          purpose?: string;
+          model?: string;
+          modelDisplayName?: string;
+          provider?: string;
+          modelFallback?: boolean;
+        }>;
+      };
+      setAgents(
+        (body.agents ?? []).map((a) => ({
+          id: a.id,
+          displayName: a.displayName ?? a.id,
+          purpose: a.purpose ?? '',
+          ...(typeof a.model === 'string' ? { model: a.model } : {}),
+          ...(typeof a.modelDisplayName === 'string'
+            ? { modelDisplayName: a.modelDisplayName }
+            : {}),
+          ...(typeof a.provider === 'string' ? { provider: a.provider } : {}),
+          ...(typeof a.modelFallback === 'boolean' ? { modelFallback: a.modelFallback } : {}),
+        })),
+      );
+    } catch {
+      // core down — roster stays empty until reconnect
+    }
+  }, []);
 
   const checkCore = useCallback(async () => {
     setHealth({ status: 'checking' });
@@ -148,7 +268,10 @@ export function App(): React.JSX.Element {
     } catch {
       setModelHealth({ status: 'down', detail: 'Model health unreachable' });
     }
-  }, []);
+
+    await refreshVoiceStatus();
+    await refreshAgents();
+  }, [refreshAgents, refreshVoiceStatus]);
 
   const selectProjectPath = useCallback(async (absolutePath: string) => {
     setBusy(true);
@@ -166,6 +289,7 @@ export function App(): React.JSX.Element {
           brainPath?: string;
           candidates?: string[];
         };
+        readyCue?: string;
         error?: string;
         message?: string;
       };
@@ -181,12 +305,16 @@ export function App(): React.JSX.Element {
       setBrainStatus(brain.status);
       setBrainPath(brain.brainPath);
       setAmbiguousCandidates(brain.candidates ?? []);
+      // Mic off → no voice WS → play the ready cue over HTTP.
+      if (!voiceEnabled && typeof body.readyCue === 'string' && body.readyCue.trim() !== '') {
+        void speakCue(body.readyCue).catch(() => undefined);
+      }
     } catch {
       setError('Core unreachable — run `pnpm dev:core`');
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [voiceEnabled, speakCue]);
 
   const confirmBrain = useCallback(
     async (nextPath: string) => {
@@ -246,26 +374,176 @@ export function App(): React.JSX.Element {
     return () => window.clearInterval(id);
   }, [brainStatus]);
 
-  const onVoiceEvent = useCallback((event: unknown) => {
-    if (!event || typeof event !== 'object') return;
-    const ev = event as Record<string, unknown>;
-    if (ev['type'] === 'voice.state' && typeof ev['state'] === 'string') {
-      setVoiceState(ev['state'] as VoiceState);
-    } else if (ev['type'] === 'voice.transcript') {
-      const utterance = ev['utterance'];
-      if (utterance && typeof utterance === 'object' && 'text' in utterance) {
-        const text = (utterance as { text?: unknown }).text;
-        if (typeof text === 'string') setLastTranscript(text);
-      }
-    } else if (ev['type'] === 'voice.error' && typeof ev['message'] === 'string') {
-      setError(ev['message']);
-    } else if (ev['type'] === 'tts.started' && typeof ev['sampleRate'] === 'number') {
-      ttsSampleRate.current = ev['sampleRate'];
-      pcmPlayer.current.reset();
-    } else if (ev['type'] === 'tts.pcm' && typeof ev['base64'] === 'string') {
-      pcmPlayer.current.enqueue(ev['base64'], ttsSampleRate.current);
+  const refreshHistory = useCallback(async () => {
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/chat/history`);
+      if (!res.ok) return;
+      const body = (await res.json()) as { history?: Array<{ role: string; content: string }> };
+      const msgs = (body.history ?? []).filter(
+        (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
+      );
+      setTranscript(msgs);
+    } catch {
+      // Transcript is a view; never block on it.
     }
   }, []);
+
+  const cancelJob = useCallback(
+    async (jobId: string) => {
+      setCancellingJobId(jobId);
+      try {
+        const res = await fetch(`${CORE_BASE}/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+          method: 'POST',
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as { job?: JarvisJob };
+        if (body.job) {
+          setJobs((prev) => [body.job!, ...prev.filter((j) => j.id !== body.job!.id)]);
+          setActiveAgentId('jarvis');
+          void refreshHistory();
+        }
+      } catch {
+        // core may be down
+      } finally {
+        setCancellingJobId(null);
+      }
+    },
+    [refreshHistory],
+  );
+
+  const onVoiceEvent = useCallback(
+    (event: unknown) => {
+      if (!event || typeof event !== 'object') return;
+      const ev = event as Record<string, unknown>;
+      if (ev['type'] === 'voice.state' && typeof ev['state'] === 'string') {
+        const next = ev['state'] as VoiceState;
+        setVoiceState(next);
+        // The chat turn is appended to history before TTS starts; pull it in as
+        // the sphere flips to speaking / rests so the transcript stays live.
+        if (next === 'speaking' || next === 'follow_up_window' || next === 'sleeping') {
+          void refreshHistory();
+        }
+        if (next === 'thinking') setActiveAgentId((prev) => prev ?? 'jarvis');
+        if (next === 'sleeping' || next === 'follow_up_window') setActiveAgentId(null);
+      } else if (ev['type'] === 'voice.transcript') {
+        const utterance = ev['utterance'];
+        if (utterance && typeof utterance === 'object' && 'text' in utterance) {
+          const text = (utterance as { text?: unknown }).text;
+          if (typeof text === 'string') setLastTranscript(text);
+        }
+      } else if (ev['type'] === 'voice.error' && typeof ev['message'] === 'string') {
+        setError(ev['message']);
+      } else if (ev['type'] === 'tts.started' && typeof ev['sampleRate'] === 'number') {
+        ttsGeneration.current += 1;
+        ttsSampleRate.current = ev['sampleRate'];
+        // Append when a prior utterance is still draining so ACK → answer does not cut audio.
+        if (!pcmPlayer.current.hasBufferedAudio()) {
+          pcmPlayer.current.reset();
+        }
+        beginTtsHalo();
+      } else if (ev['type'] === 'tts.pcm' && typeof ev['base64'] === 'string') {
+        pcmPlayer.current.enqueue(ev['base64'], ttsSampleRate.current);
+      } else if (ev['type'] === 'tts.completed') {
+        // Core finishes synthesizing before the webview finishes playing.
+        // Notify when the speaker queue drains so voice stays in `speaking`
+        // (and VAD stays closed) until the user can actually hear the end.
+        const gen = ttsGeneration.current;
+        void pcmPlayer.current.whenDrained(300).then(() => {
+          if (gen !== ttsGeneration.current) return;
+          endTtsHalo();
+          voiceCapture.current?.sendControl({ type: 'tts.playback.done' });
+        });
+      } else if (ev['type'] === 'tts.cancel') {
+        ttsGeneration.current += 1;
+        pcmPlayer.current.stop();
+        endTtsHalo();
+        voiceCapture.current?.sendControl({ type: 'tts.playback.done' });
+      } else if (ev['type'] === 'permission.requested' && ev['request'] && typeof ev['request'] === 'object') {
+        setPendingPermission(ev['request'] as PermissionRequest);
+        setStatus('Waiting for your approval…');
+      } else if (ev['type'] === 'permission.resolved') {
+        setPendingPermission(null);
+      } else if (ev['type'] === 'stats.card' && ev['card'] && typeof ev['card'] === 'object') {
+        statsHud.pushCard(ev['card'] as StatsCard);
+      } else if (ev['type'] === 'stats.hud.clear') {
+        statsHud.clear();
+      } else if (
+        ev['type'] === 'stats.hud.focus' &&
+        typeof ev['cardId'] === 'string' &&
+        ev['cardId']
+      ) {
+        statsHud.focus(ev['cardId']);
+      } else if (ev['type'] === 'mail.draft' && ev['draft'] && typeof ev['draft'] === 'object') {
+        setMailPreview(null);
+        setMailDraft(ev['draft'] as MailDraft);
+      } else if (ev['type'] === 'mail.draft.clear') {
+        setMailDraft(null);
+      } else if (
+        ev['type'] === 'mail.preview' &&
+        ev['preview'] &&
+        typeof ev['preview'] === 'object'
+      ) {
+        setMailPreview(ev['preview'] as MailPreview);
+      } else if (ev['type'] === 'mail.preview.clear') {
+        setMailPreview(null);
+      } else if (ev['type'] === 'autonomy.hud' && ev['hud'] && typeof ev['hud'] === 'object') {
+        setAutonomyHud(ev['hud'] as AutonomyHudData);
+      } else if (ev['type'] === 'autonomy.hud.clear') {
+        setAutonomyHud(null);
+      } else if (
+        ev['type'] === 'stats.collect.started' ||
+        ev['type'] === 'stats.collected'
+      ) {
+        void fetch(`${CORE_BASE}/v1/background-jobs`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((b: { jobs?: BackgroundJob[] } | null) => {
+            if (b?.jobs) setBackgroundJobs(b.jobs);
+          })
+          .catch(() => undefined);
+      } else if (ev['type'] === 'agent.delegated' && typeof ev['agentId'] === 'string') {
+        setActiveAgentId(ev['agentId']);
+      } else if (ev['type'] === 'agent.completed') {
+        setActiveAgentId('jarvis');
+      } else if (
+        ev['type'] === 'job.queued' ||
+        ev['type'] === 'job.completed' ||
+        ev['type'] === 'job.failed' ||
+        ev['type'] === 'job.started'
+      ) {
+        void refreshHistory();
+        const job = ev['job'];
+        if (job && typeof job === 'object' && 'id' in job) {
+          const next = job as JarvisJob;
+          setJobs((prev) => [next, ...prev.filter((j) => j.id !== next.id)]);
+          if (ev['type'] === 'job.completed' || ev['type'] === 'job.failed') {
+            announcedJobs.current.add(next.id);
+            setActiveAgentId('jarvis');
+            if (ev['type'] === 'job.completed' && next.agentId === 'stats' && next.ok) {
+              void fetch(`${CORE_BASE}/v1/stats`)
+                .then((r) => r.json())
+                .then((body: { snapshot?: { cards?: StatsCard[] } | null }) => {
+                  for (const card of body.snapshot?.cards ?? []) {
+                    statsHud.pushCard(card);
+                  }
+                })
+                .catch(() => undefined);
+            }
+          }
+          if (ev['type'] === 'job.started' || ev['type'] === 'job.queued') {
+            setActiveAgentId(next.agentId);
+          }
+        }
+      }
+    },
+    [
+      refreshHistory,
+      beginTtsHalo,
+      endTtsHalo,
+      statsHud.pushCard,
+      statsHud.clear,
+      statsHud.focus,
+    ],
+  );
 
   const startVoice = useCallback(async () => {
     setError(null);
@@ -285,13 +563,14 @@ export function App(): React.JSX.Element {
         onError: (message) => setError(message),
       });
       await voiceCapture.current.start();
+      await refreshVoiceStatus();
     } catch (err: unknown) {
       setVoiceEnabled(false);
       setError(err instanceof Error ? err.message : 'Voice failed');
     } finally {
       setBusy(false);
     }
-  }, [onVoiceEvent]);
+  }, [onVoiceEvent, refreshVoiceStatus]);
 
   const stopVoice = useCallback(async () => {
     voiceCapture.current?.stop();
@@ -307,6 +586,11 @@ export function App(): React.JSX.Element {
       setBusy(false);
     }
   }, []);
+
+  const toggleMic = useCallback(() => {
+    if (voiceEnabled) void stopVoice();
+    else void startVoice();
+  }, [startVoice, stopVoice, voiceEnabled]);
 
   const injectWake = useCallback(async () => {
     try {
@@ -336,20 +620,106 @@ export function App(): React.JSX.Element {
     };
   }, []);
 
+  // Poll jobs whenever a project is mounted (roster + mic-off TTS notices).
+  // Also poll pending permissions — async jobs request approval after the chat
+  // stream has closed, so the NDJSON path never surfaces the modal.
+  useEffect(() => {
+    announcedJobs.current.clear();
+    setJobs([]);
+    setBackgroundJobs([]);
+  }, [project?.id]);
+  useEffect(() => {
+    if (!project) return;
+    const tick = async (): Promise<void> => {
+      try {
+        const [jobsRes, permRes, bgRes] = await Promise.all([
+          fetch(`${CORE_BASE}/v1/jobs`),
+          fetch(`${CORE_BASE}/v1/permissions/pending`),
+          fetch(`${CORE_BASE}/v1/background-jobs`),
+        ]);
+        if (bgRes.ok) {
+          const body = (await bgRes.json()) as { jobs?: BackgroundJob[] };
+          setBackgroundJobs(body.jobs ?? []);
+        }
+        if (jobsRes.ok) {
+          const body = (await jobsRes.json()) as { jobs?: JarvisJob[] };
+          const list = body.jobs ?? [];
+          setJobs(list);
+
+          const running = list.find((j) => j.status === 'queued' || j.status === 'running');
+          if (running) {
+            setActiveAgentId(running.agentId);
+          }
+
+          // Mic off: no voice WS, so speak completion notices over HTTP.
+          if (!voiceEnabled) {
+            for (const job of list) {
+              if (job.status !== 'done' && job.status !== 'failed') continue;
+              if (announcedJobs.current.has(job.id)) continue;
+              announcedJobs.current.add(job.id);
+              void refreshHistory();
+              setActiveAgentId('jarvis');
+              if (typeof job.notice === 'string' && job.notice.trim() !== '') {
+                void speakCue(job.notice).catch(() => undefined);
+              }
+              if (job.agentId === 'stats' && job.status === 'done' && job.ok) {
+                void fetch(`${CORE_BASE}/v1/stats`)
+                  .then((r) => r.json())
+                  .then((b: { snapshot?: { cards?: StatsCard[] } | null }) => {
+                    for (const card of b.snapshot?.cards ?? []) {
+                      statsHud.pushCard(card);
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }
+          }
+        }
+
+        if (permRes.ok) {
+          const body = (await permRes.json()) as { pending?: PermissionRequest[] };
+          const next = body.pending?.[0] ?? null;
+          setPendingPermission((prev) => {
+            if (!next) return null;
+            if (prev?.id === next.id) return prev;
+            return next;
+          });
+          if (next) setStatus('Waiting for your approval…');
+        }
+      } catch {
+        // core may be down
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => {
+      void tick();
+    }, 1_500);
+    return () => window.clearInterval(id);
+  }, [voiceEnabled, project, refreshHistory, speakCue, statsHud.pushCard]);
+
+  // Refresh agent→LLM mapping when a project is mounted (and periodically).
+  useEffect(() => {
+    if (!project) return;
+    void refreshAgents();
+    const id = window.setInterval(() => {
+      void refreshAgents();
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [project, refreshAgents]);
+
   const onPickProject = useCallback(async () => {
     try {
-      const path = await pickDirectory();
-      if (path === null) return;
-      await selectProjectPath(path);
+      if (isTauriRuntime()) {
+        const path = await pickDirectory();
+        if (path === null) return;
+        await selectProjectPath(path);
+        return;
+      }
+      setBrowserOpen(true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Directory picker failed');
     }
   }, [selectProjectPath]);
-
-  const onSubmitPathFallback = useCallback(async () => {
-    if (pathFallback.trim() === '') return;
-    await selectProjectPath(pathFallback.trim());
-  }, [pathFallback, selectProjectPath]);
 
   const runNdjsonStream = useCallback(async (url: string, body: Record<string, string>) => {
     setBusy(true);
@@ -449,6 +819,27 @@ export function App(): React.JSX.Element {
               status: event.result.outcome === 'passed' ? 'ok' : event.result.outcome,
             });
             setActivity([...nextActivity]);
+          } else if (event.type === 'agent.delegated') {
+            setActiveAgentId(event.agentId);
+            nextActivity.push({
+              id: `agent-${event.agentId}-${String(nextActivity.length)}`,
+              kind: 'agent',
+              title: `Delegate → ${event.agentId}`,
+              detail: event.goal,
+              status: 'running',
+            });
+            setActivity([...nextActivity]);
+            setStatus(`Running ${event.agentId}…`);
+          } else if (event.type === 'agent.completed') {
+            setActiveAgentId('jarvis');
+            nextActivity.push({
+              id: `agent-done-${event.agentId}-${String(nextActivity.length)}`,
+              kind: 'agent',
+              title: `${event.agentId} done`,
+              ...(event.summary !== undefined ? { detail: event.summary } : {}),
+              status: event.ok ? 'ok' : 'error',
+            });
+            setActivity([...nextActivity]);
           } else if (event.type === 'brain.node.read') {
             const id = event.node.id;
             setHighlightedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -480,6 +871,7 @@ export function App(): React.JSX.Element {
             setError(event.message);
           } else if (event.type === 'done') {
             setStatus('');
+            setActiveAgentId(null);
             // Return the graph to resting state when the answer ends.
             setHighlightedIds([]);
             if (event.finishReason !== 'cancel') setTurns((n) => n + 1);
@@ -496,20 +888,28 @@ export function App(): React.JSX.Element {
       chatAbort.current = null;
       setBusy(false);
       setStatus('');
+      setActiveAgentId(null);
+      void refreshHistory();
     }
-  }, []);
+  }, [refreshHistory]);
 
   const onAsk = useCallback(async () => {
-    if (!project) {
-      setError('Select a project first');
-      return;
-    }
     if (question.trim() === '') {
       setError('Enter a question');
       return;
     }
     await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message: question });
-  }, [project, question, runNdjsonStream]);
+    // select_project may have mounted a workspace during the turn.
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/project`);
+      if (res.ok) {
+        const body = (await res.json()) as { project?: Project };
+        if (body.project) setProject(body.project);
+      }
+    } catch {
+      // ignore
+    }
+  }, [question, runNdjsonStream]);
 
   const onRunTask = useCallback(async () => {
     if (!project) {
@@ -540,6 +940,7 @@ export function App(): React.JSX.Element {
     setActivity([]);
     setStatus('');
     setError(null);
+    setTranscript([]);
   }, []);
 
   const onResolvePermission = useCallback(
@@ -572,12 +973,194 @@ export function App(): React.JSX.Element {
   );
 
   return (
-    <div className={brainStatus === 'none' ? 'layout' : 'layout layout-with-brain'}>
-      <main className="content">
-        <header className="header">
-          <h1>Jarvis</h1>
-          <p className="phase">Fase 9 — Git, tests & services</p>
-        </header>
+    <div className="app-shell" data-voice={voiceState}>
+      <header className="topbar">
+        <span className="brand">J.A.R.V.I.S</span>
+        {project ? (
+          <button
+            type="button"
+            className="proj-chip"
+            title={project.rootPath}
+            onClick={() => {
+              void onPickProject();
+            }}
+          >
+            {project.displayName}
+          </button>
+        ) : (
+          <span className="proj-chip muted">no project</span>
+        )}
+        <span className="phase">Fase 12 — Subagents</span>
+        <span className="topbar-spacer" />
+        <LanPairingButton />
+        <button
+          type="button"
+          className="mic-toggle"
+          data-active={voiceEnabled && micPermission === 'granted' ? 'true' : 'false'}
+          aria-pressed={voiceEnabled}
+          title={
+            voiceEnabled
+              ? 'Microphone on — click to disable'
+              : 'Microphone off — click to enable'
+          }
+          disabled={busy}
+          onClick={() => {
+            toggleMic();
+          }}
+        >
+          <span className="mic-toggle-dot" aria-hidden />
+          {voiceEnabled && micPermission === 'granted' ? 'Mic on' : 'Mic off'}
+        </button>
+        <button type="button" className="gear" onClick={() => setSettingsOpen(true)}>
+          ⚙ Settings
+        </button>
+      </header>
+
+      <main className="stage">
+        <AgentRoster
+          agents={agents}
+          jobs={jobs}
+          activeAgentId={activeAgentId}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={setSelectedAgentId}
+          onCancelJob={cancelJob}
+          cancellingJobId={cancellingJobId}
+        />
+        <StatsHud
+          cards={statsHud.cards}
+          focusedId={statsHud.focusedId}
+          onDismiss={statsHud.dismiss}
+          onClear={statsHud.clear}
+          onFocus={statsHud.focus}
+          onUnfocus={statsHud.unfocus}
+        />
+        <MailPreviewHud preview={mailPreview} onDismiss={() => setMailPreview(null)} />
+        <MailDraftHud draft={mailDraft} onDismiss={() => setMailDraft(null)} />
+        <AutonomyHud hud={autonomyHud} onDismiss={() => setAutonomyHud(null)} />
+        <div className="orb jarvis-visual" data-voice={voiceState}>
+          <div className="ring ring-outer" />
+          <div className="ring ring-mid" />
+          <div className="ring ring-inner" />
+          <SpeakingHalo
+            active={voiceState === 'speaking' || ttsHalo}
+            getLevel={() => pcmPlayer.current.getLevel()}
+          />
+          <div className="orb-core">
+            {project && brainStatus !== 'none' ? (
+              <BrainGraphView
+                bare
+                projectId={project.id}
+                brainStatus={brainStatus}
+                {...(brainPath !== undefined ? { brainPath } : {})}
+                {...(ambiguousCandidates.length > 0 ? { ambiguousCandidates } : {})}
+                highlightedIds={highlightedIds}
+                onConfirmBrain={(path) => {
+                  void confirmBrain(path);
+                }}
+              />
+            ) : (
+              <div className="orb-empty">
+                <span className="wordmark">J.A.R.V.I.S</span>
+                <p className="muted">
+                  {project ? 'No brain indexed for this project.' : 'Select a project to begin.'}
+                </p>
+                {!project && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      void onPickProject();
+                    }}
+                  >
+                    Select project
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <span className="voice-state-label">{voiceState.replaceAll('_', ' ')}</span>
+        </div>
+      </main>
+
+      <aside className="chat-rail" aria-label="Conversation">
+        <div className="chat-head">
+          <span className="label">Ask Jarvis</span>
+          <span className="turn-count">
+            {turns === 0 ? 'new conversation' : `${turns} turn${turns === 1 ? '' : 's'} of context`}
+          </span>
+          {turns > 0 && !busy && (
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => {
+                void onNewConversation();
+              }}
+            >
+              reset
+            </button>
+          )}
+        </div>
+        <div className="transcript" aria-live="polite">
+          {transcript.length === 0 && !busy && (
+            <p className="muted transcript-empty">
+              Say “Hey Jarvis” or type below — your words and Jarvis’s replies show up here.
+            </p>
+          )}
+          {transcript.map((m, i) => (
+            <div key={i} className={`msg msg-${m.role}`}>
+              {m.role === 'assistant' ? <ChatMarkdown content={m.content} /> : m.content}
+            </div>
+          ))}
+          {busy && (answer || status) && (
+            <div className="msg msg-assistant streaming">
+              {answer ? <ChatMarkdown content={answer} /> : status || 'Thinking…'}
+            </div>
+          )}
+        </div>
+        <form
+          className="composer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onAsk();
+          }}
+        >
+          <input
+            className="question-input"
+            type="text"
+            placeholder={project ? '¿Qué hace este proyecto?' : 'Open a project / ask anything…'}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            disabled={busy}
+          />
+          {busy ? (
+            <button type="button" className="danger" onClick={onCancel}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit">Ask</button>
+          )}
+        </form>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </aside>
+
+      <BackgroundJobsStrip jobs={backgroundJobs} />
+
+      <div
+        className="drawer-scrim"
+        data-open={settingsOpen ? 'true' : 'false'}
+        onClick={() => setSettingsOpen(false)}
+      />
+      <aside className="drawer" data-open={settingsOpen ? 'true' : 'false'} aria-label="Settings">
+        <div className="drawer-head">
+          <h2 className="panel-title">Settings &amp; diagnostics</h2>
+          <button type="button" className="linkish" onClick={() => setSettingsOpen(false)}>
+            Close
+          </button>
+        </div>
 
         <section className="panel" aria-label="Core status">
           <button
@@ -623,27 +1206,6 @@ export function App(): React.JSX.Element {
             >
               Select project
             </button>
-            {!isTauriRuntime() && (
-              <>
-                <input
-                  className="path-input"
-                  type="text"
-                  placeholder="/absolute/path (browser fallback)"
-                  value={pathFallback}
-                  onChange={(e) => setPathFallback(e.target.value)}
-                  disabled={busy}
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    void onSubmitPathFallback();
-                  }}
-                >
-                  Use path
-                </button>
-              </>
-            )}
           </div>
           {project ? (
             <div className="project-card">
@@ -651,65 +1213,57 @@ export function App(): React.JSX.Element {
               <p className="project-path">{project.rootPath}</p>
             </div>
           ) : (
-            <p className="muted">No project selected</p>
+            <p className="muted">
+              No project yet — ask Jarvis to open one by name, or browse folders.
+            </p>
           )}
         </section>
-
-        {project && (
-          <BrainGraphView
-            projectId={project.id}
-            brainStatus={brainStatus}
-            {...(brainPath !== undefined ? { brainPath } : {})}
-            {...(ambiguousCandidates.length > 0 ? { ambiguousCandidates } : {})}
-            highlightedIds={highlightedIds}
-            onConfirmBrain={(path) => {
-              void confirmBrain(path);
-            }}
-          />
-        )}
 
         <section className="panel" aria-label="Voice">
           <div className="row row-between">
             <h2 className="panel-title">Voice</h2>
-            <span
-              className="mic-privacy"
-              data-active={voiceEnabled && micPermission === 'granted' ? 'true' : 'false'}
-              title="Microphone privacy indicator"
-            >
-              {voiceEnabled && micPermission === 'granted' ? 'Mic live' : 'Mic off'}
+            <span className="muted" title="Use the Mic toggle in the top bar">
+              {voiceEnabled && micPermission === 'granted' ? 'Mic on (top bar)' : 'Mic off (top bar)'}
             </span>
           </div>
           <p className="muted">
             State: <strong>{voiceState}</strong>
             {micPermission !== 'unknown' ? ` · permission ${micPermission}` : ''}
           </p>
+          {voiceStatus && (
+            <p className="muted" title="Wake / STT / TTS providers from GET /v1/voice">
+              Engines:{' '}
+              <span data-ok={voiceStatus.wake.ok ? 'true' : 'false'}>
+                wake {voiceStatus.wake.provider}
+                {voiceStatus.wake.ok ? '' : ' (mock/fallback)'}
+              </span>
+              {' · '}
+              <span data-ok={voiceStatus.stt.ok ? 'true' : 'false'}>
+                stt {voiceStatus.stt.provider}
+                {voiceStatus.stt.ok ? '' : ' (mock)'}
+              </span>
+              {voiceStatus.tts ? (
+                <>
+                  {' · '}
+                  <span data-ok={voiceStatus.tts.ok ? 'true' : 'false'}>
+                    tts {voiceStatus.tts.provider}
+                    {voiceStatus.tts.ok ? '' : ' (down)'}
+                  </span>
+                </>
+              ) : null}
+            </p>
+          )}
           {lastTranscript && (
             <p className="muted">
               Heard: <em>{lastTranscript}</em>
             </p>
           )}
+          <p className="muted">
+            {project
+              ? 'Tip: say “Hey Jarvis”, speak a short command, then pause. Mic on/off is in the top bar.'
+              : 'No project yet — say “Hey Jarvis, open JARVIS” (or another folder name) and I will mount it.'}
+          </p>
           <div className="row">
-            {!voiceEnabled ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  void startVoice();
-                }}
-              >
-                Enable mic
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  void stopVoice();
-                }}
-              >
-                Disable mic
-              </button>
-            )}
             <button
               type="button"
               disabled={!voiceEnabled || busy}
@@ -731,70 +1285,65 @@ export function App(): React.JSX.Element {
 
         <MemoryPanel busy={busy} hasProject={Boolean(project)} />
 
-        <section className="panel" aria-label="Chat">
-          <div className="row row-between">
-            <label className="label" htmlFor="question">
-              Ask Jarvis about the project
-            </label>
-            <span className="turn-count">
-              {turns === 0
-                ? 'new conversation'
-                : `${turns} turn${turns === 1 ? '' : 's'} of context`}
-            </span>
-          </div>
-          <div className="row">
-            <input
-              id="question"
-              className="question-input"
-              type="text"
-              placeholder="¿Qué hace este proyecto?"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              disabled={busy || !project}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void onAsk();
-              }}
-            />
-            <button
-              type="button"
-              disabled={busy || !project}
-              onClick={() => {
-                void onAsk();
-              }}
-            >
-              Ask
-            </button>
-            <button
-              type="button"
-              disabled={busy || !project}
-              onClick={() => {
-                void onRunTask();
-              }}
-            >
-              Run task
-            </button>
-            {busy && (
-              <button type="button" className="danger" onClick={onCancel}>
-                Cancel
-              </button>
-            )}
-            {!busy && turns > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  void onNewConversation();
-                }}
-              >
-                New conversation
-              </button>
-            )}
-          </div>
-          {(answer || busy || status) && (
-            <pre className="summary">{answer || status || (busy ? 'Thinking…' : '')}</pre>
+        <DevicesPanel busy={busy} />
+
+        <section className="panel" aria-label="Tasks">
+          <h2 className="panel-title">Ask Jarvis / Run task</h2>
+          <p className="muted">
+            Chat lives in the right rail. Run the multi-step agent on whatever is in the chat box:
+          </p>
+          <button
+            type="button"
+            disabled={busy || !project}
+            title={!project ? 'Mount a project first' : undefined}
+            onClick={() => {
+              void onRunTask();
+            }}
+          >
+            Run task
+          </button>
+        </section>
+
+        <section className="panel" aria-label="Activity">
+          <h2 className="panel-title">Activity</h2>
+          {activity.length === 0 ? (
+            <p className="muted">No activity yet</p>
+          ) : (
+            <ul className="activity">
+              {activity.map((item) => (
+                <li key={item.id} data-status={item.status}>
+                  <span className="activity-title">{item.title}</span>
+                  {item.status && <span className="activity-status">{item.status}</span>}
+                  {item.durationMs !== undefined && (
+                    <span className="activity-ms">{item.durationMs}ms</span>
+                  )}
+                  {item.detail && <code className="activity-detail">{item.detail}</code>}
+                </li>
+              ))}
+            </ul>
           )}
         </section>
 
-        {pendingPermission && (
+      </aside>
+
+      {browserOpen && (
+        <div className="modal-scrim" onClick={() => setBrowserOpen(false)}>
+          <div className="modal-body" onClick={(e) => e.stopPropagation()}>
+            <ProjectBrowser
+              open={browserOpen}
+              busy={busy}
+              onClose={() => setBrowserOpen(false)}
+              onSelect={async (absolutePath) => {
+                await selectProjectPath(absolutePath);
+                setBrowserOpen(false);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {pendingPermission && (
+        <div className="modal-scrim">
           <section className="panel permission-panel" aria-label="Permission request">
             <h2 className="panel-title">Permission required</h2>
             <p className="permission-summary">{pendingPermission.actionSummary}</p>
@@ -847,41 +1396,8 @@ export function App(): React.JSX.Element {
               </button>
             </div>
           </section>
-        )}
-
-        <section className="panel" aria-label="Activity">
-          <h2 className="panel-title">Activity</h2>
-          {activity.length === 0 ? (
-            <p className="muted">No activity yet</p>
-          ) : (
-            <ul className="activity">
-              {activity.map((item) => (
-                <li key={item.id} data-status={item.status}>
-                  <span className="activity-title">{item.title}</span>
-                  {item.status && <span className="activity-status">{item.status}</span>}
-                  {item.durationMs !== undefined && (
-                    <span className="activity-ms">{item.durationMs}ms</span>
-                  )}
-                  {item.detail && <code className="activity-detail">{item.detail}</code>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-      </main>
-      <aside className="jarvis-visual" data-voice={voiceState} aria-hidden="true">
-        <div className="ring ring-outer" />
-        <div className="ring ring-mid" />
-        <div className="ring ring-inner" />
-        <span className="wordmark">J.A.R.V.I.S</span>
-        <span className="voice-state-label">{voiceState.replaceAll('_', ' ')}</span>
-      </aside>
+        </div>
+      )}
     </div>
   );
 }

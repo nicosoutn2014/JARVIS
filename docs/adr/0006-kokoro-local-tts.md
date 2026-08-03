@@ -19,10 +19,14 @@ so redaction remains mandatory even without network egress.
   (default `http://127.0.0.1:8880`), OpenAI-compatible `POST /v1/audio/speech`.
 - Default voice blend: `bm_fable(1)+bm_lewis(1)`; default speed `1.3`; PCM
   24 kHz mono int16 for low-latency playback.
-- Providers are replaceable behind `TTSProvider`: `kokoro` | `system` | `mock`.
-  There is **no** cloud TTS provider in the initial product surface.
-- `baseUrl` must resolve to loopback (`127.0.0.1`, `localhost`, `::1`);
-  non-loopback URLs are rejected before any request is sent.
+- Providers are replaceable behind `TTSProvider`: `kokoro` | `fish` | `system` |
+  `mock`. **Default remains Kokoro (local).** `fish` (Fish Audio) is an
+  **explicit opt-in** cloud exception via `JARVIS_TTS=fish` plus
+  `FISH_API_KEY` / `JARVIS_FISH_REFERENCE_ID` — same class of carve-out as the
+  old ElevenLabs path, never the default.
+- For Kokoro, `baseUrl` must resolve to loopback (`127.0.0.1`, `localhost`,
+  `::1`); non-loopback URLs are rejected before any request is sent. Fish is
+  allowed to use `https://api.fish.audio` only when opted in.
 - Only the final utterance text is synthesized. Never prompts, tool output,
   memory, project files, or chain-of-thought.
 - Redact likely secrets from spoken text before synthesis (see `@jarvis/tts`).
@@ -78,11 +82,12 @@ not throw away much.
 
 ## Consequences
 
-- ADR 0003’s “ElevenLabs exception” is superseded: voice text no longer leaves
-  the machine under the default configuration.
-- Fase 7 / Prompt 8 become “wire Kokoro + system/mock fallback into the audio
-  pipeline,” not “add a cloud TTS vendor.”
-- Keychain storage for a TTS API key is unnecessary for the default path.
+- ADR 0003’s “ElevenLabs exception” is superseded for the **default** path:
+  voice text no longer leaves the machine unless the operator opts into Fish.
+- Fase 7 / Prompt 8 wire Kokoro + system/mock fallback; Fish is a later
+  opt-in behind `JARVIS_TTS=fish`.
+- Keychain / env storage for a TTS API key is unnecessary for the default
+  (Kokoro) path; Fish credentials live in the operator’s TTS env file only.
 - Operators must run a local Kokoro (or compatible) service for spoken replies;
   `system` / `mock` cover fallback and tests.
 - `@jarvis/tts` is wired into the core (`/v1/tts/*`) and the voice pipeline.

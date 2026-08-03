@@ -10,7 +10,7 @@ export const AgentDefinitionSchema = z.object({
   modelProfileId: z.string().min(1),
   /** Tools this agent may invoke. Enforced in invokeTool, not only advertised. */
   allowedTools: z.array(z.string().min(1)).min(1),
-  maxSteps: z.number().int().positive().max(50).default(8),
+  maxSteps: z.number().int().positive().max(100).default(8),
   timeoutMs: z.number().int().positive().default(180_000),
   /**
    * Optional JSON Schema description of the agent's final structured output.

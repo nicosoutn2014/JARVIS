@@ -76,6 +76,17 @@ describe('classifyCommand', () => {
 });
 
 describe('evaluateTool', () => {
+  it('evaluates rename_path', () => {
+    const decl = { ...writeDecl, name: 'rename_path' as const };
+    const r = evaluateTool(decl, {
+      from: 'specs/features/FEAT-115-old',
+      to: 'specs/features/FEAT-109-old',
+    });
+    expect(r.level).toBe(1);
+    expect(r.actionSummary).toMatch(/Rename/);
+    expect(r.denied).toBeUndefined();
+  });
+
   it('evaluates write_patch', () => {
     const r = evaluateTool(writeDecl, { path: 'src/a.ts', oldText: 'a', newText: 'b' });
     expect(r.level).toBe(1);
@@ -129,6 +140,23 @@ describe('evaluateTool', () => {
         sensitivity: 'high_impact',
       }).level,
     ).toBe(2);
+  });
+
+  it('evaluates browser_session as level 3 public http(s)', () => {
+    const decl: ToolDeclaration = {
+      name: 'browser_session',
+      description: 'browse',
+      requiredLevel: 3,
+      reversible: true,
+      timeoutMs: 60_000,
+      maxOutputBytes: 10_000,
+    };
+    const ok = evaluateTool(decl, { url: 'https://docs.example.com/', headed: false });
+    expect(ok.level).toBe(3);
+    expect(ok.denied).toBeUndefined();
+    const bad = evaluateTool(decl, { url: 'file:///etc/passwd' });
+    expect(bad.level).toBe(4);
+    expect(bad.denied).toBeTruthy();
   });
 });
 

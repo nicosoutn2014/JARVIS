@@ -4,18 +4,34 @@ Hands-free wake → listen → transcribe → think → speak → follow-up.
 Capture is in the webview (`getUserMedia`); wake word, VAD, and STT run in the
 core against a PCM WebSocket stream ([ADR 0005](../adr/0005-mic-capture-via-webview.md)).
 
+## Quick start (real engines)
+
+```bash
+./scripts/setup-voice.sh          # whisper-cpp + ggml-base + sherpa KWS + env.sh
+./init_jarvis --browser           # sources ~/Library/Application Support/Jarvis/voice/env.sh
+```
+
+Also running on this machine:
+
+| Service | Check |
+| ------- | ----- |
+| Ollama + `qwen3:8b` | `ollama list` / `curl http://127.0.0.1:11434/api/tags` |
+| Kokoro on `:8880` | `curl http://127.0.0.1:8880/v1/models` |
+| Mic permission | Browser or Tauri → System Settings → Microphone |
+
+Then: **Enable mic** → say **“Hey Jarvis”** (or Simulate) → speak a command → pause ~3.5 s (end of utterance).
+
 ## Package
 
 `@jarvis/audio`
 
-| Provider interface     | Default                         | Real engine adapter                         |
-| ---------------------- | ------------------------------- | ------------------------------------------- |
-| `WakeWordProvider`     | `MockWakeWordProvider` (inject) | `SherpaOnnxWakeWordProvider` (needs models) |
-| `VadProvider`          | `EnergyVadProvider`             | swap-ready for Silero / sherpa VAD          |
-| `SpeechToTextProvider` | `MockSpeechToTextProvider`      | `WhisperCppSpeechToTextProvider` (CLI)      |
+| Provider interface     | Default when models ready              | Fallback                         |
+| ---------------------- | -------------------------------------- | -------------------------------- |
+| `WakeWordProvider`     | `SherpaOnnxWakeWordProvider` (`sherpa-onnx-node`) | `MockWakeWordProvider` (inject) |
+| `VadProvider`          | `EnergyVadProvider`                    | —                                |
+| `SpeechToTextProvider` | `WhisperCppSpeechToTextProvider`       | `MockSpeechToTextProvider`       |
 
-TTS for this phase: `@jarvis/tts` **mock** (or `JARVIS_TTS=system` for macOS
-`say`). Kokoro wiring is Prompt 8 / ADR 0006.
+TTS: Kokoro on loopback ([tts-fase7.md](./tts-fase7.md) / ADR 0006), with system/mock fallback.
 
 ## States
 
@@ -51,51 +67,65 @@ above, not from that flag.
 | POST   | `/v1/voice/start` | Start wake-word loop                  |
 | POST   | `/v1/voice/stop`  | Stop pipeline + release               |
 | POST   | `/v1/voice/sleep` | Force sleeping                        |
-| POST   | `/v1/voice/wake`  | Inject wake (mock / dev)              |
+| POST   | `/v1/voice/wake`  | Inject wake (dev / Simulate button)   |
 | WS     | `/v1/voice/audio` | int16le mono PCM uplink + JSON events |
 
-## Model setup (optional real engines)
+## Environment
 
-Environment:
+| Variable                   | Purpose                                      |
+| -------------------------- | -------------------------------------------- |
+| `JARVIS_VOICE_MODELS`      | Root for wake models (alias)                 |
+| `JARVIS_WAKE_MODEL_DIR`    | sherpa-onnx KWS model directory              |
+| `JARVIS_WAKE_KEYWORDS_FILE`| BPE keywords file (`jarvis_keywords.txt`)    |
+| `JARVIS_WHISPER_BIN`       | Path to `whisper-cli`                        |
+| `JARVIS_WHISPER_MODEL`     | ggml/gguf Whisper model path                 |
+| `JARVIS_TTS`               | Force `mock` or `system` (default: kokoro)   |
+| `JARVIS_VAD_END_SILENCE_MS`| Silence before cutting utterance (default 2500) |
 
-| Variable                | Purpose                                 |
-| ----------------------- | --------------------------------------- |
-| `JARVIS_VOICE_MODELS`   | Root for wake models (alias)            |
-| `JARVIS_WAKE_MODEL_DIR` | sherpa-onnx KWS model directory         |
-| `JARVIS_WHISPER_BIN`    | Path to `whisper-cli` (default on PATH) |
-| `JARVIS_WHISPER_MODEL`  | ggml/gguf Whisper model path            |
-| `JARVIS_TTS`            | `mock` (default) or `system`            |
+`./scripts/setup-voice.sh` writes these into
+`~/Library/Application Support/Jarvis/voice/env.sh`. `./init_jarvis` sources that
+file when present.
 
-### Approximate disk / RAM (documented targets)
+### Approximate disk / RAM
 
 | Component         | Disk (typical) | RAM (target) | Notes                                |
 | ----------------- | -------------- | ------------ | ------------------------------------ |
-| sherpa-onnx KWS   | ~5–40 MB       | < 100 MB     | Keyword spotting only                |
-| Energy VAD        | 0              | negligible   | No model                             |
-| whisper.cpp tiny  | ~75 MB         | ~200–400 MB  | Use `tiny`/`base` for always-on Macs |
-| whisper.cpp small | ~500 MB        | ~1 GB        | Better accuracy                      |
+| sherpa-onnx KWS   | ~5–40 MB       | < 100 MB     | int8 ONNX preferred                  |
+| Energy VAD        | 0              | negligible   | ~2.5s end-silence before cut         |
+| whisper.cpp base  | ~141 MB        | ~200–400 MB  | Multilingual (ES + EN)               |
 | Combined target   | —              | **< 2 GB**   | Plan § hardware budget               |
-
-Setup sketch (Apple Silicon):
-
-```bash
-# whisper.cpp — build whisper-cli, download a ggml model, then:
-export JARVIS_WHISPER_BIN=/path/to/whisper-cli
-export JARVIS_WHISPER_MODEL=/path/to/ggml-base.bin
-
-# sherpa-onnx KWS — download a Hey-Jarvis-compatible KWS archive, then:
-export JARVIS_WAKE_MODEL_DIR=/path/to/kws-model
-# Native binding not bundled yet; health stays false until an addon lands.
-# Until then use “Simulate Hey Jarvis” or MockWakeWord inject.
-```
-
-Latency should be measured on the machine: wake detection, VAD close → STT,
-and end-to-end to first spoken audio. Timings are emitted as `voice.timing`
-events (never with raw PCM).
 
 ## Desktop
 
 - **Enable mic** asks for permission (WKWebView / browser) and opens the WS.
 - Privacy indicator: “Mic live” only while streaming with granted permission.
+- Provider line shows wake / STT / TTS health from `GET /v1/voice`.
 - Jarvis rings use `data-voice=<state>`; they never invent activity.
 - Device changes send `device_changed` so the core resets VAD.
+- **Simulate “Hey Jarvis”** still works even when sherpa is active (dev inject).
+- After `tts.completed`, the webview waits until the PCM queue drains, then sends
+  `tts.playback.done` on the voice WS. Core stays in `speaking` until that (or a
+  PCM-duration fallback), then opens follow-up with a short echo guard so the
+  speaker does not re-trigger VAD / false “sleep”.
+
+## TTS queue
+
+Utterances (ACK cues, the answer, async job notices) are **enqueued** in
+`TtsRuntime` and synthesized strictly in order. The next job starts when the
+current one finishes synthesizing (no wait on `tts.playback.done` between
+jobs — that gate was stalling the answer after short ACK cues). The desktop
+PCM player appends when prior audio is still draining so ACK → answer does not
+hard-cut. `clearPending()` drops queued progress cues before the real answer;
+`stop()` aborts current + queue (cancel / sleep). Voice still waits on
+`tts.playback.done` (or PCM-duration fallback) before leaving `speaking`.
+
+## Barge-in
+
+**Disabled for now.** Mic energy while `speaking` is ignored so speaker bleed /
+sensitive capture cannot cut TTS mid-sentence. Revisit after a stabler capture
+path. Client `tts.cancel` still stops playback and returns to follow-up.
+
+## Follow-up
+
+Default window is **45s** without repeating “Hey Jarvis”. Timeout or an explicit
+sleep phrase returns to `sleeping`.

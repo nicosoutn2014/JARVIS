@@ -29,13 +29,37 @@ directory by walking up from the module. A missing or malformed file is a
 startup failure, not a silent fallback — an agent running without its prompt
 would be an agent without its safety rules.
 
+## Shared specialist contract
+
+[`SPECIALIST.md`](./SPECIALIST.md) is injected into **every** specialist run
+(alongside `agents/<id>/system.md`). It requires a final `SpecialistResult`
+JSON (`status` / `summary` / `artifacts` / …).
+
+- **Writers** (`spec`, `coding`, `documentation`): core also verifies on disk /
+  mutations.
+- **Informational** (`web`, `discovery`, `stats`, `architecture`): no FS
+  post-check — JSON + successful tools are enough.
+
 ## Current agents
 
-| id              | Purpose                                                     |
-| --------------- | ----------------------------------------------------------- |
-| `jarvis`        | User-facing orchestrator (chat); may use all project tools  |
-| `coding`        | Implement/modify code (`write_patch`, `run_command`, reads) |
-| `architecture`  | Read-only structural analysis                               |
-| `documentation` | Draft/update docs (`write_patch` + reads)                   |
+| id              | UI label       | Purpose                                                     |
+| --------------- | -------------- | ----------------------------------------------------------- |
+| `jarvis`        | Jarvis         | Orchestrator: async `delegate` + ACK, then job notify       |
+| `coding`        | Developer      | Implement/modify code (`write_patch`, `run_command`, reads) |
+| `architecture`  | Architecture   | Read-only structural analysis                               |
+| `discovery`     | Discovery      | Brain / knowledge search                                    |
+| `stats`         | Stats          | Local metrics (git, logs, brain ops notes)                  |
+| `documentation` | Documentation  | Draft/update docs (`write_patch` + reads)                   |
+| `spec`          | Spec           | SDD specs under `specs/` only (auto-approve those writes)   |
+| `web`           | Web            | Public browser research only (no project tools; no outbound leak) |
+
+Chat/voice call specialists through the jarvis-only `delegate` tool (async by
+default — background job + ACK). See
+[jobs-fase13.md](../docs/architecture/jobs-fase13.md) and
+[subagents-fase12.md](../docs/architecture/subagents-fase12.md).
+
+`jarvis` also ships `style-examples.md` (ES/EN fixtures). Personality
+contracts are locked by `services/core/src/agents/style.test.ts` — see
+[personality-fase7.md](../docs/architecture/personality-fase7.md).
 
 See [harness-fase3.md](../docs/architecture/harness-fase3.md).

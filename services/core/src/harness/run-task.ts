@@ -18,7 +18,7 @@ import { verifyPlan } from './verifier.js';
 export type TaskStreamEvent =
   | ExecutorEvent
   | { type: 'plan.created'; plan: TaskPlan }
-  | Extract<JarvisEvent, { type: 'verification.completed' }>
+  | Extract<JarvisEvent, { type: 'verification.completed' | 'agent.delegated' | 'agent.completed' }>
   | { type: 'done'; finishReason: string; outcome?: VerificationOutcome };
 
 export interface RunTaskOptions {
@@ -31,6 +31,8 @@ export interface RunTaskOptions {
   signal: AbortSignal;
   permissions?: PermissionEngine;
   planner?: Planner;
+  /** Resolve per-agent profiles (OpenCode → local fallback). */
+  resolveProfile?: (profileId: string) => ModelProfile;
 }
 
 /**
@@ -90,16 +92,23 @@ export async function* runTask(options: RunTaskOptions): AsyncIterable<TaskStrea
     return;
   }
 
-  // Agents may share the same underlying model; resolve via definition profile id
-  // when it differs from the chat default (both default to jarvis-local today).
+  // Per-agent model profile (with optional runtime fallback when cloud is offline).
   let profile = options.profile;
   try {
-    if (agent.modelProfileId !== options.profile.id) {
-      profile = getProfile(agent.modelProfileId);
-    }
+    profile = options.resolveProfile
+      ? options.resolveProfile(agent.modelProfileId)
+      : agent.modelProfileId !== options.profile.id
+        ? getProfile(agent.modelProfileId)
+        : options.profile;
   } catch {
     profile = options.profile;
   }
+
+  yield {
+    type: 'agent.delegated',
+    agentId: agent.id,
+    goal: plan.goal,
+  };
 
   const executor = runAgentExecutor({
     agent,
@@ -120,6 +129,11 @@ export async function* runTask(options: RunTaskOptions): AsyncIterable<TaskStrea
   }
 
   const finalEvidence = evidence.value;
+  yield {
+    type: 'agent.completed',
+    agentId: agent.id,
+    ok: !finalEvidence.cancelled && finalEvidence.toolErrors.length === 0,
+  };
   if (finalEvidence.cancelled || options.signal.aborted) {
     yield { type: 'done', finishReason: 'cancel', outcome: 'failed' };
     return;

@@ -19,6 +19,23 @@ export const DEFAULT_TTS_PROFILES: readonly TtsProfile[] = [
     timeoutMs: 60_000,
   }),
   TtsProfileSchema.parse({
+    id: 'jarvis-fish',
+    displayName: 'Jarvis (Fish Audio)',
+    provider: 'fish',
+    baseUrl: 'https://api.fish.audio',
+    endpoint: '/v1/tts',
+    model: 's2.1-pro-free',
+    /** Overridden by `JARVIS_FISH_REFERENCE_ID` at runtime. */
+    voice: 'unset-reference-id',
+    speed: 1,
+    responseFormat: 'pcm',
+    sampleRate: 24_000,
+    channels: 1,
+    sampleFormat: 'int16',
+    streaming: true,
+    timeoutMs: 60_000,
+  }),
+  TtsProfileSchema.parse({
     id: 'system',
     displayName: 'System voice (fallback)',
     provider: 'system',

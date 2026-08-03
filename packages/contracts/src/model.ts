@@ -6,7 +6,12 @@ export const ModelProfileSchema = z.object({
   displayName: z.string().min(1),
   /** Provider-specific model identifier, e.g. "qwen3:8b". */
   model: z.string().min(1),
-  provider: z.enum(['ollama', 'mock']),
+  provider: z.enum(['ollama', 'mock', 'opencode']),
+  /**
+   * Optional OpenAI-compatible gateway URL for this profile (OpenCode Go vs Zen).
+   * When set, overrides the process default OPENCODE_BASE_URL for that chat/health call.
+   */
+  baseUrl: z.string().url().optional(),
   temperature: z.number().min(0).max(2).default(0.2),
   /** Soft context budget in characters for retrieved file content. */
   maxContextChars: z.number().int().positive().default(24_000),

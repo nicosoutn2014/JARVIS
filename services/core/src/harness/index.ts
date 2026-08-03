@@ -1,4 +1,9 @@
-export { listAgentDefinitions, getAgentDefinition, listDelegatableAgents } from './registry.js';
+export {
+  listAgentDefinitions,
+  getAgentDefinition,
+  listDelegatableAgents,
+  AGENT_DISPLAY_NAMES,
+} from './registry.js';
 export { createLlmPlanner, createFixedPlanner, parsePlanJson } from './planner.js';
 export type { Planner, LlmPlannerOptions } from './planner.js';
 export { runAgentExecutor, resolveAllowedTools } from './executor.js';

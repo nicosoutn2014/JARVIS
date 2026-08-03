@@ -23,6 +23,8 @@ export interface ExecutionEvidence {
   cancelled: boolean;
   stepsCompleted: number;
   maxStepsHit: boolean;
+  /** Set when the model stream ends with finishReason=error (or equivalent). */
+  modelError?: string;
 }
 
 /**

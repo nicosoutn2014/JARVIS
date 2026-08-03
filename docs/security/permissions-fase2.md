@@ -8,6 +8,9 @@
   `PermissionRequest`, stream it to the UI, and **block** until the user
   resolves via `POST /v1/permissions/:id/resolve`.
 - Receipts always have `approvedBy: 'user'`. The model cannot mint them.
+- Level **3** is enabled for **`browser_session` only** (public http(s) research
+  with on-demand Playwright). Other external actions (git push, deploy, …)
+  remain denied until explicitly enabled.
 - Level **4** patterns (sudo, force push, shell metacharacters, recursive
   `rm`, unknown binaries, …) are denied immediately — no prompt.
 - `run_command` uses `spawn` with an argv vector (`shell: false`), cwd locked
@@ -53,5 +56,6 @@ scope, so a session approval never silently grants the whole project.
 ## Known limits
 
 - Receipts and pending requests are **in-memory** (lost on core restart).
-- Level 3 external actions (push, deploy, …) are not enabled yet.
+- Level 3 external actions: **`browser_session` only** (public research).
+  Push / deploy / npx remain denied.
 - Allowlist is intentionally small; extend via `@jarvis/permissions` policy.

@@ -193,6 +193,45 @@ export function evaluateWritePatch(input: unknown): EvaluationResult {
   };
 }
 
+export function evaluateRenamePath(input: unknown): EvaluationResult {
+  const obj = (input ?? {}) as { from?: unknown; to?: unknown };
+  const from = typeof obj.from === 'string' ? obj.from : '';
+  const to = typeof obj.to === 'string' ? obj.to : '';
+  if (!from || !to) {
+    return {
+      level: 1,
+      scope: ['rename:'],
+      reversible: true,
+      affected: [],
+      actionSummary: 'Invalid rename_path (missing from/to)',
+      denied: 'from and to are required',
+    };
+  }
+  if (
+    from.includes('..') ||
+    to.includes('..') ||
+    from.startsWith('/') ||
+    to.startsWith('/')
+  ) {
+    return {
+      level: 4,
+      scope: [`rename:${from}`, `rename:${to}`],
+      reversible: false,
+      affected: [from, to],
+      actionSummary: `Rename ${from} → ${to}`,
+      denied: 'Paths must be project-relative without ..',
+    };
+  }
+  return {
+    level: 1,
+    // Include write: scopes so a prior write/** session receipt can cover renames.
+    scope: [`rename:${from}`, `rename:${to}`, `write:${from}`, `write:${to}`],
+    reversible: true,
+    affected: [from, to],
+    actionSummary: `Rename ${from} → ${to}`,
+  };
+}
+
 export function evaluateRunCommand(input: unknown): EvaluationResult {
   const obj = (input ?? {}) as { argv?: unknown };
   const argv = Array.isArray(obj.argv) ? obj.argv.map(String) : [];
@@ -316,6 +355,9 @@ export function evaluateTool(declaration: ToolDeclaration, input: unknown): Eval
   if (declaration.name === 'write_patch') {
     return evaluateWritePatch(input);
   }
+  if (declaration.name === 'rename_path') {
+    return evaluateRenamePath(input);
+  }
   if (declaration.name === 'run_command') {
     return evaluateRunCommand(input);
   }
@@ -382,6 +424,29 @@ export function evaluateTool(declaration: ToolDeclaration, input: unknown): Eval
       reversible: true,
       affected: [argv.join(' ')],
       actionSummary: `Start service: ${argv.join(' ')}`,
+    };
+  }
+  if (declaration.name === 'browser_session') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const rawUrl = 'url' in body ? Reflect.get(body, 'url') : undefined;
+    const url = typeof rawUrl === 'string' ? rawUrl : '';
+    const headed = 'headed' in body && Reflect.get(body, 'headed') === true;
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      return {
+        level: 4,
+        scope: ['browser:denied'],
+        reversible: false,
+        affected: [url],
+        actionSummary: 'browser_session',
+        denied: 'Only http(s) public URLs are allowed',
+      };
+    }
+    return {
+      level: 3,
+      scope: [`browser:${url}`],
+      reversible: true,
+      affected: [url],
+      actionSummary: `Browse ${url}${headed ? ' (headed)' : ''}`,
     };
   }
 

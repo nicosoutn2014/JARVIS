@@ -72,6 +72,35 @@ describe('write_patch permissions', () => {
   // Regression: a symlink inside the project pointing outside made the
   // existence check fail "not found", and the write then followed the link and
   // clobbered the target outside the root before containment was re-checked.
+  it('creates nested missing parents on write_patch create', async () => {
+    const { root, project } = await fixture();
+    const store = createCoreStore();
+    const permissions = createPermissionEngine();
+    const pending = invokeTool({
+      toolName: 'write_patch',
+      input: {
+        path: 'specs/features/FEAT-108-live-clock/01-Context.md',
+        create: true,
+        content: '# Context\n',
+      },
+      project,
+      sessionId,
+      store,
+      permissions,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    for (const r of permissions.pending()) {
+      permissions.resolveRequest({ requestId: r.id, decision: 'approve_once', sessionId });
+    }
+    const { result } = await pending;
+    expect(result.status).toBe('ok');
+    const written = await readFile(
+      path.join(root, 'specs', 'features', 'FEAT-108-live-clock', '01-Context.md'),
+      'utf8',
+    );
+    expect(written).toContain('# Context');
+  });
+
   it('does not write through a symlink that points outside the project', async () => {
     const { root, project } = await fixture();
     const outside = await mkdtemp(path.join(os.tmpdir(), 'jarvis-outside-'));

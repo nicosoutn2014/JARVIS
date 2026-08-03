@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Jarvis Mobile</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1220;
+        --panel: #121a2b;
+        --text: #e8eefc;
+        --muted: #8b9bb8;
+        --accent: #7ee7ff;
+        --danger: #ff7b7b;
+        --ok: #7dffb3;
+        --you: #1a2f45;
+        --jarvis: #151d2e;
+        font-family: "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        background:
+          radial-gradient(1200px 600px at 10% -10%, #1a2b4d 0%, transparent 55%),
+          var(--bg);
+        color: var(--text);
+      }
+      header {
+        padding: 1rem 1.1rem 0.5rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 1rem;
+      }
+      h1 { font-size: 1.1rem; letter-spacing: 0.2em; margin: 0; }
+      main { padding: 0.5rem 1.1rem 2.5rem; max-width: 640px; margin: 0 auto; }
+      .card {
+        background: color-mix(in srgb, var(--panel) 88%, black);
+        border: 1px solid rgb(126 231 255 / 14%);
+        border-radius: 14px;
+        padding: 1rem;
+        margin-top: 0.85rem;
+      }
+      .section-label {
+        margin: 1rem 0 0.45rem;
+        font-size: 0.72rem;
+        letter-spacing: 0.1em;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      .muted { color: var(--muted); font-size: 0.85rem; }
+      .error { color: var(--danger); }
+      .ok { color: var(--ok); }
+      input, textarea, button {
+        font: inherit;
+        border-radius: 10px;
+        border: 1px solid rgb(126 231 255 / 22%);
+        background: #0a101c;
+        color: var(--text);
+        padding: 0.65rem 0.75rem;
+        width: 100%;
+      }
+      textarea { resize: vertical; min-height: 2.8rem; line-height: 1.4; }
+      button {
+        background: linear-gradient(180deg, #1c3a52, #132536);
+        cursor: pointer;
+      }
+      button.primary {
+        background: linear-gradient(180deg, #2a6a8a, #1a4058);
+        border-color: rgb(126 231 255 / 40%);
+        font-weight: 600;
+      }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+      .row > * { flex: 1 1 120px; }
+      .perm {
+        border-top: 1px solid rgb(126 231 255 / 12%);
+        padding-top: 0.6rem;
+        margin-top: 0.6rem;
+      }
+      .project-item {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin-top: 0.4rem;
+        border-color: rgb(126 231 255 / 28%);
+      }
+      .project-item[data-active="1"] {
+        border-color: var(--ok);
+        box-shadow: inset 0 0 0 1px rgb(125 255 179 / 25%);
+      }
+      code { color: var(--accent); }
+
+      /* Chat */
+      .chat {
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+        margin-top: 0.35rem;
+      }
+      #log {
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+        min-height: 12rem;
+        max-height: min(52vh, 28rem);
+        overflow: auto;
+        padding: 0.65rem;
+        border-radius: 12px;
+        border: 1px solid rgb(126 231 255 / 12%);
+        background: rgb(6 10 18 / 65%);
+        -webkit-overflow-scrolling: touch;
+      }
+      #log:empty::before {
+        content: "Ask Jarvis anything…";
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      .msg {
+        max-width: 92%;
+        padding: 0.65rem 0.8rem;
+        border-radius: 12px;
+        font-size: 0.95rem;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+        word-break: normal;
+        white-space: pre-wrap;
+      }
+      .msg-meta {
+        display: block;
+        font-size: 0.68rem;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin-bottom: 0.25rem;
+      }
+      .msg.you {
+        align-self: flex-end;
+        background: var(--you);
+        border: 1px solid rgb(126 231 255 / 22%);
+        border-bottom-right-radius: 4px;
+      }
+      .msg.jarvis {
+        align-self: flex-start;
+        background: var(--jarvis);
+        border: 1px solid rgb(126 231 255 / 14%);
+        border-bottom-left-radius: 4px;
+      }
+      .msg.jarvis.error-msg {
+        border-color: rgb(255 123 123 / 35%);
+        color: #ffc9c9;
+      }
+      .msg.system {
+        align-self: center;
+        max-width: 100%;
+        background: transparent;
+        border: none;
+        padding: 0.15rem 0.4rem;
+        font-size: 0.8rem;
+        color: var(--muted);
+        text-align: center;
+      }
+      .msg-body { display: block; }
+      .msg-body:empty::after {
+        content: "…";
+        color: var(--muted);
+      }
+      .thinking {
+        display: none;
+        align-items: center;
+        gap: 0.55rem;
+        padding: 0.45rem 0.55rem;
+        border-radius: 10px;
+        background: rgb(126 231 255 / 6%);
+        border: 1px solid rgb(126 231 255 / 12%);
+        color: var(--accent);
+        font-size: 0.85rem;
+      }
+      .thinking[data-on="1"] { display: flex; }
+      .thinking-dots {
+        display: inline-flex;
+        gap: 3px;
+        width: 1.4rem;
+      }
+      .thinking-dots span {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+        opacity: 0.35;
+        animation: pulse 1.1s ease-in-out infinite;
+      }
+      .thinking-dots span:nth-child(2) { animation-delay: 0.15s; }
+      .thinking-dots span:nth-child(3) { animation-delay: 0.3s; }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.3; transform: translateY(0); }
+        50% { opacity: 1; transform: translateY(-2px); }
+      }
+      .composer { display: flex; flex-direction: column; gap: 0.5rem; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>JARVIS</h1>
+      <span class="muted" id="hostLabel"></span>
+    </header>
+    <main>
+      <section class="card" id="pairCard">
+        <p class="muted">Pair with the Mac using the 6-digit code from Desktop → Devices.</p>
+        <div class="row">
+          <input id="code" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
+          <input id="deviceName" placeholder="This phone" />
+        </div>
+        <div class="row" style="margin-top: 0.6rem">
+          <button type="button" id="pairBtn">Pair</button>
+        </div>
+        <p class="error" id="pairError" hidden></p>
+      </section>
+
+      <section class="card" id="appCard" hidden>
+        <p class="muted">Mac is the execution host. Paths stay on the Mac.</p>
+        <p id="statusLine" class="muted">—</p>
+        <div class="row">
+          <button type="button" id="refreshBtn">Refresh</button>
+          <button type="button" id="unpairBtn">Forget device</button>
+        </div>
+
+        <h2 class="section-label">PROJECT</h2>
+        <div id="projectList" class="muted">Loading…</div>
+        <div class="row" style="margin-top: 0.5rem">
+          <input id="projectName" placeholder="Or search by folder name…" />
+          <button type="button" id="projectSearchBtn">Open</button>
+        </div>
+        <p class="error" id="projectError" hidden></p>
+
+        <h2 class="section-label">CHAT</h2>
+        <div class="chat">
+          <div id="log" aria-live="polite"></div>
+          <div class="thinking" id="thinking" data-on="0" aria-live="polite">
+            <span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span id="thinkingText">Jarvis is thinking…</span>
+          </div>
+          <div class="composer">
+            <textarea id="question" rows="2" placeholder="Ask Jarvis…" enterkeyhint="send"></textarea>
+            <button type="button" class="primary" id="askBtn">Send</button>
+          </div>
+        </div>
+
+        <h2 class="section-label">PERMISSIONS</h2>
+        <div id="perms"></div>
+
+        <h2 class="section-label">BRAIN (simplified)</h2>
+        <div id="graph" class="muted">No graph yet.</div>
+      </section>
+    </main>
+    <script>
+      const TOKEN_KEY = 'jarvis_device_token';
+      const base = location.origin;
+      const token = () => localStorage.getItem(TOKEN_KEY);
+      const headers = () => {
+        const h = { 'content-type': 'application/json' };
+        const t = token();
+        if (t) h['authorization'] = 'Bearer ' + t;
+        return h;
+      };
+
+      const pairCard = document.getElementById('pairCard');
+      const appCard = document.getElementById('appCard');
+      const pairError = document.getElementById('pairError');
+      const logEl = document.getElementById('log');
+      const thinkingEl = document.getElementById('thinking');
+      const thinkingText = document.getElementById('thinkingText');
+      const questionEl = document.getElementById('question');
+      const askBtn = document.getElementById('askBtn');
+      const permsEl = document.getElementById('perms');
+      const graphEl = document.getElementById('graph');
+      const statusLine = document.getElementById('statusLine');
+      const projectList = document.getElementById('projectList');
+      const projectError = document.getElementById('projectError');
+      document.getElementById('hostLabel').textContent = location.host;
+
+      /** @type {HTMLElement | null} */
+      let streamBody = null;
+
+      function showApp(on) {
+        pairCard.hidden = on;
+        appCard.hidden = !on;
+      }
+
+      function setThinking(on, message) {
+        thinkingEl.dataset.on = on ? '1' : '0';
+        if (message) thinkingText.textContent = message;
+      }
+
+      function scrollLog() {
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function addMessage(role, text, opts) {
+        const el = document.createElement('div');
+        el.className = 'msg ' + role + (opts?.error ? ' error-msg' : '');
+        if (role === 'system') {
+          el.textContent = text;
+        } else {
+          const meta = document.createElement('span');
+          meta.className = 'msg-meta';
+          meta.textContent = role === 'you' ? 'You' : 'Jarvis';
+          const body = document.createElement('span');
+          body.className = 'msg-body';
+          body.textContent = text;
+          el.appendChild(meta);
+          el.appendChild(body);
+          if (role === 'jarvis' && opts?.streaming) streamBody = body;
+        }
+        logEl.appendChild(el);
+        scrollLog();
+        return el;
+      }
+
+      function appendStream(text) {
+        if (!streamBody) {
+          addMessage('jarvis', text, { streaming: true });
+          return;
+        }
+        streamBody.textContent += text;
+        scrollLog();
+      }
+
+      function endStream() {
+        streamBody = null;
+      }
+
+      async function pair() {
+        pairError.hidden = true;
+        const code = document.getElementById('code').value.trim();
+        const deviceName = document.getElementById('deviceName').value.trim() || 'Phone';
+        const res = await fetch(base + '/v1/lan/pair', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code, deviceName }),
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          pairError.textContent = body.error || 'Pairing failed';
+          pairError.hidden = false;
+          return;
+        }
+        localStorage.setItem(TOKEN_KEY, body.token);
+        showApp(true);
+        await refresh();
+      }
+
+      async function loadProjects(activeName) {
+        projectError.hidden = true;
+        const res = await fetch(base + '/v1/mobile/projects', { headers: headers() });
+        if (!res.ok) {
+          projectList.textContent = 'Could not load projects.';
+          return;
+        }
+        const body = await res.json();
+        const list = body.projects || [];
+        if (!list.length) {
+          projectList.innerHTML =
+            '<p class="muted">No recents yet. Search by folder name below, or open a project once on the Mac.</p>';
+          return;
+        }
+        projectList.innerHTML = '';
+        for (const p of list) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'project-item';
+          btn.dataset.key = p.key;
+          btn.dataset.active = activeName && p.displayName === activeName ? '1' : '0';
+          btn.textContent = p.displayName;
+          btn.addEventListener('click', () => void selectProject({ key: p.key }));
+          projectList.appendChild(btn);
+        }
+      }
+
+      async function selectProject(payload) {
+        projectError.hidden = true;
+        const res = await fetch(base + '/v1/mobile/project', {
+          method: 'POST',
+          headers: headers(),
+          body: JSON.stringify(payload),
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          if (body.error === 'ambiguous' && Array.isArray(body.matches)) {
+            projectList.innerHTML = '<p class="muted">Several matches — tap one:</p>';
+            for (const m of body.matches) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'project-item';
+              btn.textContent = m.displayName;
+              btn.addEventListener('click', () => void selectProject({ key: m.key }));
+              projectList.appendChild(btn);
+            }
+            return;
+          }
+          projectError.textContent = body.message || body.error || 'Could not open project';
+          projectError.hidden = false;
+          return;
+        }
+        addMessage('system', 'Opened project: ' + (body.project?.displayName || '?'));
+        await refresh();
+      }
+
+      async function refresh() {
+        const st = await fetch(base + '/v1/mobile/status', { headers: headers() });
+        if (st.status === 401) {
+          localStorage.removeItem(TOKEN_KEY);
+          showApp(false);
+          return;
+        }
+        const status = await st.json();
+        statusLine.textContent = status.project
+          ? ('Project: ' + status.project.displayName + (status.brain?.status ? ' · brain ' + status.brain.status : ''))
+          : 'No project selected — pick one below';
+        statusLine.className = status.project ? 'ok' : 'muted';
+        await loadProjects(status.project?.displayName);
+
+        const pending = await fetch(base + '/v1/permissions/pending', { headers: headers() });
+        const pendingBody = await pending.json();
+        const list = pendingBody.pending || [];
+        permsEl.innerHTML = '';
+        if (!list.length) {
+          permsEl.innerHTML = '<p class="muted">No pending permissions.</p>';
+        } else {
+          for (const req of list) {
+            const div = document.createElement('div');
+            div.className = 'perm';
+            div.innerHTML = '<div>' + escapeHtml(req.actionSummary) + '</div>' +
+              (req.preview ? '<pre class="muted">' + escapeHtml(req.preview) + '</pre>' : '') +
+              '<div class="row" style="margin-top:0.4rem">' +
+              '<button data-id="' + req.id + '" data-d="approve_once">Approve</button>' +
+              '<button data-id="' + req.id + '" data-d="reject">Reject</button></div>';
+            permsEl.appendChild(div);
+          }
+          permsEl.querySelectorAll('button[data-id]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const req = list.find((r) => r.id === btn.dataset.id);
+              if (!req) return;
+              await fetch(base + '/v1/permissions/' + btn.dataset.id + '/resolve', {
+                method: 'POST',
+                headers: headers(),
+                body: JSON.stringify({ decision: btn.dataset.d, sessionId: req.sessionId }),
+              });
+              await refresh();
+            });
+          });
+        }
+
+        const g = await fetch(base + '/v1/mobile/graph', { headers: headers() });
+        if (g.ok) {
+          const graph = await g.json();
+          const nodes = (graph.nodes || []).slice(0, 40);
+          graphEl.textContent = nodes.length
+            ? nodes.map((n) => '• ' + (n.title || n.id)).join('\n')
+            : 'No indexed notes.';
+        }
+      }
+
+      async function ask() {
+        const question = questionEl.value.trim();
+        if (!question || askBtn.disabled) return;
+
+        questionEl.value = '';
+        addMessage('you', question);
+        askBtn.disabled = true;
+        setThinking(true, 'Jarvis is thinking…');
+        endStream();
+        addMessage('jarvis', '', { streaming: true });
+
+        try {
+          const res = await fetch(base + '/v1/chat', {
+            method: 'POST',
+            headers: headers(),
+            body: JSON.stringify({ message: question }),
+          });
+          if (!res.ok || !res.body) {
+            endStream();
+            addMessage('jarvis', 'Chat failed (' + res.status + ').', { error: true });
+            return;
+          }
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          let sawText = false;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const parts = buf.split('\n');
+            buf = parts.pop() || '';
+            for (const line of parts) {
+              if (!line.trim()) continue;
+              let ev;
+              try { ev = JSON.parse(line); } catch { continue; }
+              if (ev.type === 'status' && ev.message) {
+                setThinking(true, ev.message);
+              } else if (ev.type === 'tool.called') {
+                const name = ev.call?.name || ev.name || 'tool';
+                setThinking(true, 'Using ' + name + '…');
+              } else if (ev.type === 'agent.delegated') {
+                setThinking(true, 'Delegating to ' + (ev.agentId || 'specialist') + '…');
+              } else if (ev.type === 'agent.completed') {
+                setThinking(true, (ev.agentId || 'Specialist') + ' done — synthesizing…');
+              } else if (ev.type === 'text.delta' && ev.text) {
+                if (!sawText) {
+                  setThinking(true, 'Writing…');
+                  sawText = true;
+                }
+                appendStream(ev.text);
+              } else if (ev.type === 'permission.requested') {
+                setThinking(true, 'Waiting for permission…');
+                addMessage('system', 'Permission: ' + (ev.request?.actionSummary || 'approval needed'));
+                void refresh();
+              } else if (ev.type === 'error') {
+                if (!sawText) {
+                  if (streamBody) streamBody.parentElement?.remove();
+                  endStream();
+                  addMessage('jarvis', ev.message || 'Error', { error: true });
+                } else {
+                  appendStream('\n\n[error] ' + (ev.message || 'Error'));
+                }
+              }
+            }
+          }
+          if (!sawText && streamBody && !streamBody.textContent) {
+            streamBody.textContent = '(no reply)';
+          }
+          endStream();
+          await refresh();
+        } catch (err) {
+          endStream();
+          addMessage('jarvis', 'Connection lost: ' + (err?.message || 'network error'), { error: true });
+        } finally {
+          setThinking(false);
+          askBtn.disabled = false;
+          questionEl.focus();
+        }
+      }
+
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      }
+
+      document.getElementById('pairBtn').onclick = () => void pair();
+      document.getElementById('refreshBtn').onclick = () => void refresh();
+      askBtn.onclick = () => void ask();
+      questionEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          void ask();
+        }
+      });
+      document.getElementById('projectSearchBtn').onclick = () => {
+        const name = document.getElementById('projectName').value.trim();
+        if (name) void selectProject({ name });
+      };
+      document.getElementById('unpairBtn').onclick = () => {
+        localStorage.removeItem(TOKEN_KEY);
+        showApp(false);
+      };
+
+      // QR from desktop: http://mac:4820/m#pair=123456
+      const pairFromHash = /^#pair=(\d{6})$/.exec(location.hash || '');
+      if (pairFromHash) {
+        document.getElementById('code').value = pairFromHash[1];
+      }
+
+      if (token()) {
+        showApp(true);
+        void refresh();
+      } else if (pairFromHash) {
+        void pair();
+      }
+    </script>
+  </body>
+</html>

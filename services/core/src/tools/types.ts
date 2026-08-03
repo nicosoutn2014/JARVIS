@@ -1,7 +1,22 @@
 import type { z } from 'zod';
-import type { JarvisEvent, ToolCall, ToolDeclaration, ToolResult } from '@jarvis/contracts';
-import type { Project } from '@jarvis/contracts';
+import type {
+  JarvisEvent,
+  ModelProfile,
+  Project,
+  ToolCall,
+  ToolDeclaration,
+  ToolResult,
+} from '@jarvis/contracts';
+import type { ModelProvider } from '@jarvis/model-gateway';
+import type { PermissionEngine } from '@jarvis/permissions';
 import type { CoreStore } from '../store.js';
+
+/** Runtime needed for jarvis-only `delegate` into the harness executor. */
+export interface ToolHarnessRuntime {
+  provider: ModelProvider;
+  resolveProfile: (profileId: string) => ModelProfile;
+  permissions?: PermissionEngine;
+}
 
 export interface ToolContext {
   project: Project;
@@ -11,6 +26,8 @@ export interface ToolContext {
   signal: AbortSignal;
   /** Optional event sink (e.g. brain.node.read during tool execution). */
   onEvent?: (event: JarvisEvent) => void;
+  /** Present when the chat runtime can nest specialist agents. */
+  harness?: ToolHarnessRuntime;
 }
 
 export interface RegisteredTool<TIn extends z.ZodType, TOut extends z.ZodType> {

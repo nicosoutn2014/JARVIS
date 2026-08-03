@@ -56,10 +56,57 @@ describe('MockProvider', () => {
 
 describe('getProfile', () => {
   it('resolves jarvis-local', () => {
-    expect(getProfile('jarvis-local').model).toBe('qwen3:8b');
+    expect(getProfile('jarvis-local').model).toBe('qwen2.5-coder:7b-instruct');
   });
 
   it('throws on unknown ids', () => {
     expect(() => getProfile('nope')).toThrow(/Unknown/);
+  });
+
+  it('exposes the OpenCode cloud profiles', () => {
+    const kimi = getProfile('opencode-kimi');
+    expect(kimi.provider).toBe('opencode');
+    expect(kimi.model).toBe('kimi-k2.7-code');
+    expect(kimi.supportsTools).toBe(true);
+    expect(getProfile('opencode-deepseek').provider).toBe('opencode');
+    expect(getProfile('opencode-deepseek-free').model).toBe('deepseek-v4-flash-free');
+    expect(getProfile('opencode-deepseek-free').baseUrl).toMatch(/\/zen\/v1$/);
+    expect(getProfile('opencode-kimi').baseUrl).toMatch(/\/zen\/go\/v1$/);
+    expect(getProfile('jarvis-fast').provider).toBe('ollama');
+  });
+});
+
+describe('RoutingModelProvider', () => {
+  it('dispatches by profile.provider', async () => {
+    const { RoutingModelProvider } = await import('./routing.js');
+    const ollama = new MockProvider();
+    const opencode = new MockProvider();
+    opencode.enqueue({
+      events: [
+        { type: 'text.delta', text: 'from-opencode' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    });
+    const router = new RoutingModelProvider(
+      new Map([
+        ['ollama', ollama],
+        ['opencode', opencode],
+        ['mock', ollama],
+      ]),
+    );
+    const profile = getProfile('opencode-deepseek-free');
+    const texts: string[] = [];
+    for await (const e of router.chat(
+      {
+        profileId: profile.id,
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+      },
+      profile,
+      { signal: new AbortController().signal },
+    )) {
+      if (e.type === 'text.delta') texts.push(e.text);
+    }
+    expect(texts.join('')).toBe('from-opencode');
   });
 });

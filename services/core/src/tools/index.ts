@@ -12,6 +12,12 @@ export {
   WritePatchOutputSchema,
   previewWritePatch,
 } from './write-patch.js';
+export {
+  renamePathTool,
+  RenamePathInputSchema,
+  RenamePathOutputSchema,
+  previewRenamePath,
+} from './rename-path.js';
 export { runCommandTool, RunCommandInputSchema, RunCommandOutputSchema } from './run-command.js';
 export { brainQueryTool } from './brain-query.js';
 export { brainNeighborsTool } from './brain-neighbors.js';
@@ -33,5 +39,10 @@ export { gitStatusTool, gitDiffTool, gitLogTool } from './git-read.js';
 export { createBranchTool, stageFilesTool, createCommitTool } from './git-write.js';
 export { runTestsTool } from './run-tests.js';
 export { startServiceTool, stopServiceTool, readServiceLogsTool } from './services.js';
+export {
+  browserSessionTool,
+  BrowserSessionInputSchema,
+  previewBrowserSession,
+} from './browser-session.js';
 export { invokeTool, listToolDeclarations, toolRegistry } from './registry.js';
 export type { ToolInvokeResult, ToolContext, AnyRegisteredTool } from './types.js';

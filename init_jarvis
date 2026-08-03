@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
-# init_jarvis — start Jarvis Core + desktop shell for local development.
+# init_jarvis — ensure local deps, then start Jarvis Core + desktop UI.
 #
 # Usage:
-#   ./init_jarvis              # core + Tauri native window
-#   ./init_jarvis --browser   # core + Vite UI in the browser (no Rust compile)
-#   ./init_jarvis --core      # core only
+#   ./init_jarvis              # deps + core + Tauri native window
+#   ./init_jarvis --browser   # deps + core + Vite UI (no Rust compile)
+#   ./init_jarvis --core      # deps + core only
+#
+# Boot order:
+#   1. Ollama  (:11434) — reuse if healthy, else `ollama serve`
+#   2. Kokoro  (:8880)  — reuse if healthy, else `docker start/run kokoro`
+#   3. Core    (:4820)  — then UI (Tauri or Vite)
 #
 # Env:
-#   JARVIS_CORE_PORT   default 4820
+#   JARVIS_CORE_PORT          default 4820
+#   JARVIS_CORE_HOST          default 127.0.0.1 (or from core/env.sh — use `lan` for phone)
+#   JARVIS_OLLAMA_URL         default http://127.0.0.1:11434
+#   JARVIS_KOKORO_URL         default http://127.0.0.1:8880
+#   JARVIS_KOKORO_CONTAINER   default kokoro
+#   JARVIS_KOKORO_IMAGE       default ghcr.io/remsky/kokoro-fastapi-cpu:latest
+#   JARVIS_SKIP_DEPS=1        skip Ollama/Kokoro checks
+#   JARVIS_TTS                kokoro (default) | fish | system | mock
+#   FISH_API_KEY              required when JARVIS_TTS=fish
+#   JARVIS_FISH_REFERENCE_ID  Fish voice model id when JARVIS_TTS=fish
+#   Optional env files under ~/Library/Application Support/Jarvis/:
+#     core/env.sh  voice/env.sh  model/env.sh  tts/env.sh
 #   PATH should include Node ≥ 24 and (for Tauri) cargo (~/.cargo/bin)
+#
+# Ctrl+C stops core/UI started by this script. Ollama and Kokoro are left running.
 
 set -euo pipefail
 
@@ -21,7 +39,7 @@ for arg in "$@"; do
     --browser | -b) MODE="browser" ;;
     --core | -c) MODE="core" ;;
     --help | -h)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -87,6 +105,47 @@ if [[ "$NODE_MAJOR" -lt 24 ]]; then
   exit 1
 fi
 
+# Core bind (LAN for phone, or loopback). Optional override file.
+CORE_ENV="${JARVIS_CORE_ENV:-$HOME/Library/Application Support/Jarvis/core/env.sh}"
+if [[ -f "$CORE_ENV" ]]; then
+  # shellcheck disable=SC1090
+  source "$CORE_ENV"
+  echo "[init_jarvis] loaded core env from $CORE_ENV (JARVIS_CORE_HOST=${JARVIS_CORE_HOST:-127.0.0.1})"
+else
+  echo "[init_jarvis] no core env at $CORE_ENV — bind ${JARVIS_CORE_HOST:-127.0.0.1} (set JARVIS_CORE_HOST=lan for phone)"
+fi
+
+# Real voice engines (Whisper + sherpa KWS) when setup-voice has been run.
+VOICE_ENV="${JARVIS_VOICE_ENV:-$HOME/Library/Application Support/Jarvis/voice/env.sh}"
+if [[ -f "$VOICE_ENV" ]]; then
+  # shellcheck disable=SC1090
+  source "$VOICE_ENV"
+  echo "[init_jarvis] loaded voice env from $VOICE_ENV"
+else
+  echo "[init_jarvis] no voice env at $VOICE_ENV — wake/STT stay on mocks until ./scripts/setup-voice.sh"
+fi
+
+# Model backend env: choose local Ollama (default) or the paid OpenCode gateway.
+# Put OPENCODE_API_KEY / JARVIS_MODEL_PROVIDER here to use Kimi or DeepSeek.
+MODEL_ENV="${JARVIS_MODEL_ENV:-$HOME/Library/Application Support/Jarvis/model/env.sh}"
+if [[ -f "$MODEL_ENV" ]]; then
+  # shellcheck disable=SC1090
+  source "$MODEL_ENV"
+  echo "[init_jarvis] loaded model env from $MODEL_ENV (provider=${JARVIS_MODEL_PROVIDER:-ollama})"
+else
+  echo "[init_jarvis] no model env at $MODEL_ENV — using local Ollama (${JARVIS_MODEL_PROFILE:-jarvis-local})"
+fi
+
+# TTS env: default stays Kokoro (local). Opt into Fish Audio with JARVIS_TTS=fish.
+TTS_ENV="${JARVIS_TTS_ENV:-$HOME/Library/Application Support/Jarvis/tts/env.sh}"
+if [[ -f "$TTS_ENV" ]]; then
+  # shellcheck disable=SC1090
+  source "$TTS_ENV"
+  echo "[init_jarvis] loaded tts env from $TTS_ENV (JARVIS_TTS=${JARVIS_TTS:-kokoro})"
+else
+  echo "[init_jarvis] no tts env at $TTS_ENV — using Kokoro (set JARVIS_TTS=fish + FISH_* to opt in)"
+fi
+
 if [[ ! -d node_modules ]]; then
   echo "[init_jarvis] installing dependencies…"
   pnpm install
@@ -98,32 +157,160 @@ pnpm --filter @jarvis/contracts build
 pnpm --filter @jarvis/project-sandbox build
 pnpm --filter @jarvis/model-gateway build
 pnpm --filter @jarvis/permissions build
+pnpm --filter @jarvis/audio build
+pnpm --filter @jarvis/tts build
 pnpm --filter @jarvis/core build
+
+wait_http() {
+  local url="$1"
+  local label="$2"
+  local attempts="${3:-80}"
+  local sleep_s="${4:-0.25}"
+  echo -n "[init_jarvis] waiting for ${label}"
+  for _ in $(seq 1 "$attempts"); do
+    if curl -sf "$url" >/dev/null 2>&1; then
+      echo " — ready"
+      return 0
+    fi
+    echo -n "."
+    sleep "$sleep_s"
+  done
+  echo ""
+  echo "[init_jarvis] timed out waiting for ${url}" >&2
+  return 1
+}
+
+# --- Local deps (Ollama + Kokoro). Left running after Ctrl+C. ----------------
+
+OLLAMA_URL="${JARVIS_OLLAMA_URL:-http://127.0.0.1:11434}"
+KOKORO_URL="${JARVIS_KOKORO_URL:-http://127.0.0.1:8880}"
+KOKORO_CONTAINER="${JARVIS_KOKORO_CONTAINER:-kokoro}"
+KOKORO_IMAGE="${JARVIS_KOKORO_IMAGE:-ghcr.io/remsky/kokoro-fastapi-cpu:latest}"
+
+ensure_ollama() {
+  local health="${OLLAMA_URL%/}/api/tags"
+  if curl -sf "$health" >/dev/null 2>&1; then
+    echo "[init_jarvis] ollama already healthy at ${OLLAMA_URL}"
+    return 0
+  fi
+
+  if ! command -v ollama >/dev/null 2>&1; then
+    echo "[init_jarvis] ollama not on PATH — install with: brew install ollama" >&2
+    echo "[init_jarvis] continuing without local models (cloud profiles may still work)" >&2
+    return 0
+  fi
+
+  # Prefer the Homebrew service when available (survives shell exit cleanly).
+  if command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | awk '$1=="ollama"{found=1} END{exit !found}'; then
+    echo "[init_jarvis] starting ollama via brew services…"
+    brew services start ollama >/dev/null 2>&1 || true
+  else
+    local log="${TMPDIR:-/tmp}/jarvis-ollama.log"
+    echo "[init_jarvis] starting ollama serve (log: ${log})…"
+    # Detached — not tied to this script's cleanup trap.
+    nohup ollama serve >>"$log" 2>&1 &
+    disown $! 2>/dev/null || true
+  fi
+
+  if ! wait_http "$health" "ollama" 120 0.5; then
+    echo "[init_jarvis] ollama failed to become healthy at ${health}" >&2
+    echo "  tip: ollama serve   # or: brew services start ollama" >&2
+    return 1
+  fi
+}
+
+ensure_kokoro() {
+  local health="${KOKORO_URL%/}/v1/models"
+  if curl -sf "$health" >/dev/null 2>&1; then
+    echo "[init_jarvis] kokoro already healthy at ${KOKORO_URL}"
+    return 0
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[init_jarvis] kokoro down and docker not on PATH — TTS will fall back to system/mock" >&2
+    return 0
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "[init_jarvis] docker daemon not running — start Docker Desktop, then re-run" >&2
+    return 1
+  fi
+
+  if docker container inspect "$KOKORO_CONTAINER" >/dev/null 2>&1; then
+    echo "[init_jarvis] starting docker container '${KOKORO_CONTAINER}'…"
+    docker start "$KOKORO_CONTAINER" >/dev/null
+  else
+    echo "[init_jarvis] creating kokoro container '${KOKORO_CONTAINER}' (${KOKORO_IMAGE})…"
+    docker run -d --name "$KOKORO_CONTAINER" -p 8880:8880 "$KOKORO_IMAGE" >/dev/null
+  fi
+
+  # Cold start can take a while on CPU images.
+  if ! wait_http "$health" "kokoro" 180 0.5; then
+    echo "[init_jarvis] kokoro failed to become healthy at ${health}" >&2
+    echo "  tip: docker logs ${KOKORO_CONTAINER}" >&2
+    return 1
+  fi
+}
+
+ensure_deps() {
+  if [[ "${JARVIS_SKIP_DEPS:-}" == "1" ]]; then
+    echo "[init_jarvis] JARVIS_SKIP_DEPS=1 — skipping Ollama/Kokoro"
+    return 0
+  fi
+  echo "[init_jarvis] ensuring local deps…"
+  ensure_ollama
+  ensure_kokoro
+}
+
+open_ui() {
+  local url="$1"
+  if [[ "${JARVIS_NO_OPEN:-}" == "1" ]]; then
+    return 0
+  fi
+  if command -v open >/dev/null 2>&1; then
+    open "$url" >/dev/null 2>&1 || true
+  fi
+}
+
+start_browser_ui() {
+  local ui_url="http://127.0.0.1:5173"
+  echo "[init_jarvis] starting desktop UI (Vite)…"
+  pnpm dev:desktop &
+  UI_PID=$!
+
+  if ! wait_http "$ui_url" "UI ${ui_url}" 80; then
+    echo "[init_jarvis] UI failed to become ready" >&2
+    exit 1
+  fi
+
+  echo ""
+  echo "╔══════════════════════════════════════════════════════╗"
+  echo "║  Jarvis UI →  ${ui_url}                 ║"
+  echo "║  Core      →  http://127.0.0.1:${CORE_PORT}                 ║"
+  echo "║  Ollama    →  ${OLLAMA_URL}              ║"
+  echo "║  Kokoro    →  ${KOKORO_URL}               ║"
+  echo "║  Open that URL if the browser did not pop up.        ║"
+  echo "║  Ctrl+C stops UI + core (deps stay up).              ║"
+  echo "╚══════════════════════════════════════════════════════╝"
+  echo ""
+  open_ui "$ui_url"
+  wait "$UI_PID"
+}
+
+ensure_deps
 
 if curl -sf "$CORE_URL" >/dev/null 2>&1; then
   echo "[init_jarvis] core already healthy at $CORE_URL — reusing it"
 else
-  echo "[init_jarvis] starting core on 127.0.0.1:${CORE_PORT}…"
-  JARVIS_CORE_PORT="$CORE_PORT" pnpm dev:core &
+  echo "[init_jarvis] starting core on ${JARVIS_CORE_HOST:-127.0.0.1}:${CORE_PORT}…"
+  JARVIS_CORE_PORT="$CORE_PORT" JARVIS_CORE_HOST="${JARVIS_CORE_HOST:-127.0.0.1}" pnpm dev:core &
   CORE_PID=$!
 
-  echo -n "[init_jarvis] waiting for core"
-  for _ in $(seq 1 80); do
-    if curl -sf "$CORE_URL" >/dev/null 2>&1; then
-      echo " — ready"
-      break
-    fi
-    if ! kill -0 "$CORE_PID" 2>/dev/null; then
-      echo ""
+  # Health is always probed on loopback — `lan` binds 0.0.0.0 so 127.0.0.1 works.
+  if ! wait_http "$CORE_URL" "core" 80; then
+    if [[ -n "$CORE_PID" ]] && ! kill -0 "$CORE_PID" 2>/dev/null; then
       echo "[init_jarvis] core exited before becoming healthy" >&2
-      exit 1
     fi
-    echo -n "."
-    sleep 0.25
-  done
-  if ! curl -sf "$CORE_URL" >/dev/null 2>&1; then
-    echo ""
-    echo "[init_jarvis] timed out waiting for $CORE_URL" >&2
+    echo "[init_jarvis] tip: if JARVIS_CORE_HOST is a single LAN IP, use lan/0.0.0.0 so desktop loopback works" >&2
     exit 1
   fi
 fi
@@ -140,11 +327,7 @@ case "$MODE" in
     fi
     ;;
   browser)
-    echo "[init_jarvis] starting desktop UI (browser) at http://127.0.0.1:5173 …"
-    pnpm dev:desktop &
-    UI_PID=$!
-    echo "[init_jarvis] Ctrl+C to stop"
-    wait "$UI_PID"
+    start_browser_ui
     ;;
   tauri)
     if ! command -v cargo >/dev/null 2>&1; then
@@ -152,11 +335,7 @@ case "$MODE" in
       echo "  fix: ensure rustup toolchain is on PATH, e.g." >&2
       echo "       rustup default stable && export PATH=\"\$HOME/.cargo/bin:\$PATH\"" >&2
       MODE="browser"
-      echo "[init_jarvis] starting desktop UI (browser) at http://127.0.0.1:5173 …"
-      pnpm dev:desktop &
-      UI_PID=$!
-      echo "[init_jarvis] Ctrl+C to stop"
-      wait "$UI_PID"
+      start_browser_ui
     else
       echo "[init_jarvis] using cargo $(cargo --version 2>/dev/null | awk '{print $2}')"
       echo "[init_jarvis] starting Tauri desktop (first compile can take a few minutes)…"

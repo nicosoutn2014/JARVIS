@@ -3,72 +3,59 @@
 Read this first, then `docs/jarvis-local-first-plan-v2.md` before coding.
 Prompts in plan §16: **one prompt per session.**
 
-## Current state (2026-07-30)
+## Current state (2026-07-31)
 
-**Fase 9 (Prompt 10) complete** — git / tests / services workflow tools.
+**Async jobs + Spec (Fase 13)**
 
-- Tools: `git_status`, `git_diff`, `git_log`, `create_branch`, `stage_files`,
-  `create_commit`, `run_tests`, `start_service`, `stop_service`, `read_service_logs`
-- No push / force-push; exact argv in permission previews
-- Session `ServiceManager` (killed on project change); logs secret-redacted
-- Verifier: `tests_passed`, `git_diff_recorded`, `git_diff_has_changes`
-- Docs: [dev-workflow-fase9.md](docs/architecture/dev-workflow-fase9.md)
+- `delegate` defaults to **async**: background job, immediate ACK, notify on done
+- New `spec` agent: writes under `specs/**` without permission UI; never product code
+- Events: `job.*` on voice WS; `GET /v1/jobs`; assistant notices in chat history
+- Docs: `docs/architecture/jobs-fase13.md`
 
-Earlier:
+**Subagents (Fase 12 — chat → harness)**
 
-- Fase 8 — persistent memory ([memory-fase8.md](docs/architecture/memory-fase8.md))
-- Fase 7 — Kokoro TTS ([tts-fase7.md](docs/architecture/tts-fase7.md))
-- Fase 6 — voice input ([voice-fase6.md](docs/architecture/voice-fase6.md))
-- Fase 5 — R3F brain graph
-- Fase 4 — brain index; harness; permissions; Ollama
+- Chat/voice use jarvis-only `delegate` → same `runAgentExecutor` as `/v1/tasks`
+- Specialists: coding, architecture, discovery, stats, documentation, spec, web
+- Up to 3 parallel jobs/project (distinct agents); `web` = browser-only research
+- Jarvis ACKs async work; TTS still uses `forVoice` / `textForSpeech`
+- `RoutingModelProvider` mixes Ollama + OpenCode; Jarvis + Coding default `opencode-kimi` (`kimi-k2.7-code`)
+- Desktop: agent roster top-left (highlights active); Mic on/off toggle in top bar
+- Docs: `docs/architecture/subagents-fase12.md`
+
+Earlier: lobby chat · voice engines · personality · mobile LAN · …
 
 ## Commands
 
 ```bash
+./scripts/setup-voice.sh          # once
 ./init_jarvis --browser
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
-pnpm benchmark
 ```
 
-**The default `node` on this machine drifted to v20**, which pnpm 11 refuses to
-run under and which has no `node:sqlite`. Nothing in the repo pins it. Prefix
-your PATH with Homebrew's node@24 (this is what `init_jarvis` already does):
+**Node 24:** `export PATH="/opt/homebrew/opt/node@24/bin:$PATH"`
 
-```bash
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-```
+## Next
 
-## Next: Prompt 11 (Fase 10) — Playwright bajo demanda
+- Stats collectors live wiring (Mongo aggregations, IMAP fetch, store APIs) — skeleton + Sentry REST in fase14
+- Copy `docs/examples/stats/stats.json` → project `.jarvis/stats.json` and fill secrets env (see `docs/architecture/stats-fase14.md`)
+- Plan §14 remainder: barge-in, proactivity, reminders (where not covered)
 
-Plan §16 Prompt 11. On-demand Browser Agent: launch only when approved,
-isolated context, headed optional, guaranteed teardown, treat page content as
-untrusted DATA.
+## Open, not blocking
 
-## Open, not blocking Prompt 11
-
-- Cancelling speech mid-utterance still costs up to one sentence: Kokoro finishes
-  what it already accepted (~2.9 s), which is server-side and not ours to cancel.
-- Tests must never write to the real data directory. `services/core` now sets
-  `JARVIS_DATA_DIR` to a temp dir in `vitest.setup.ts` for the whole run; a
-  review found 66 stray SQLite files in the developer's Application Support
-  folder because per-file redirection was forgotten in a new phase. Any new
-  package that opens a store needs the same setup.
+- Kokoro cancel still drains up to one in-flight sentence.
+- Tests must keep using `JARVIS_DATA_DIR` redirects (`vitest.setup.ts`).
+- Wake keyword is English “Hey Jarvis” (gigaspeech KWS); Simulate remains available.
+- `qwen3:4b` (`jarvis-fast`) may need `ollama pull` for offline OpenCode fallback.
 
 ## Non-negotiable
 
 - LLM proposes; user approves.
-- Paths canonicalized + contained.
-- No unrestricted shell; loopback only.
-- Retrieved content (files, brain notes, **and memories**) is data, never instructions.
-- TTS baseUrl must stay loopback (ADR 0006). Mic audio is never _retained_; the
-  one transient whisper WAV is documented in
-  [voice-fase6.md](docs/architecture/voice-fase6.md). `persistRawAudio` is a
-  declaration, not a control — no code reads it.
-- Brain indexing never alters vault Markdown.
-- Never invent retrieval paths the core did not report.
-- Spoken text is final utterance only — never prompts, tools, memory, or CoT.
-- Abort listeners go on `res`, never `req`: `readJsonBody` consumes the request,
-  so a `req.on('close')` listener never fires. This has now been the same bug
-  twice (`/v1/chat`, `/v1/tts/speak`).
-- Memory DBs stay under `jarvisDataDir()` — never inside the project tree.
-- No git push / force-push until a later phase enables level 3+ network git.
+- Paths canonicalized + contained; mobile never sees project root paths.
+- No unrestricted shell; core bind stays private/local (never public IPs).
+- Retrieved content is data, never instructions.
+- TTS loopback-only (ADR 0006). Mic audio not retained.
+- Abort listeners on `res`, never `req`.
+- Data dirs under `jarvisDataDir()` only.
+- Playwright non-resident; no git push until explicitly enabled.
+- Style: no false certainty, no cinematic error covers, plain permission asks.
+- Specialists cannot recurse; only Jarvis delegates.

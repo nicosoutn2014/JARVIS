@@ -20,7 +20,9 @@ Advertising fewer tools to the model is not enough. `invokeTool({ allowedTools }
 denies any tool outside the active agent's allowlist (security audit).
 
 Specialists cannot recurse: there is no delegation tool; only the orchestrator
-selects `coding` / `architecture` / `documentation`.
+selects specialists (`coding`, `architecture`, `documentation`, `discovery`,
+`stats`). Chat/voice enter this harness via jarvis-only `delegate` — see
+[subagents-fase12.md](./subagents-fase12.md).
 
 ## Verification: the model never grades itself
 

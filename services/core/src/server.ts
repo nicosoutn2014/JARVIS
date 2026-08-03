@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import {
@@ -6,13 +7,20 @@ import {
   type PermissionEngine,
 } from '@jarvis/permissions';
 import { isSandboxError } from '@jarvis/project-sandbox';
+import { languageReplyInstruction } from './agents/style.js';
 import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
-import { listAgentDefinitions, runTask } from './harness/index.js';
+import { AGENT_DISPLAY_NAMES, listAgentDefinitions, runTask } from './harness/index.js';
 import { openAndIndexBrain } from './brain/runtime.js';
-import { startBrainAutoMount } from './brain/auto-mount.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
+import { finalizeProjectMount } from './project/finalize-mount.js';
+import {
+  browseProjectDir,
+  findProjectsByName,
+  loadProjectRecents,
+  projectSearchRoots,
+} from './project/browse.js';
 import { createCoreStore, type CoreStore } from './store.js';
 import { invokeTool, listToolDeclarations } from './tools/registry.js';
 import { discoverBrainCandidates } from '@jarvis/brain-index';
@@ -21,8 +29,15 @@ import { createVoiceRuntime, type VoiceRuntime } from './voice/runtime.js';
 import { attachVoiceWebSocket } from './voice/ws.js';
 import { createTtsRuntime, type TtsRuntime } from './tts/runtime.js';
 import { createMemoryRuntime } from './memory/runtime.js';
+import { createJobRuntime } from './jobs/runtime.js';
+import { createStatsRuntime } from './stats/runtime.js';
+import { createAutonomyRuntime } from './autonomy/runtime.js';
+import { wireAutonomyP0Escalation } from './autonomy/escalate.js';
 import { projectMemoryScope, sessionMemoryScope, summarizeSessionTurns } from '@jarvis/memory';
 import { MemoryProposeInputSchema, type MemoryRecord } from '@jarvis/contracts';
+import { createLanRuntime, gateLanRequest, applyLanCors, type LanRuntime } from './lan/runtime.js';
+import { tryServeMobile } from './lan/static.js';
+import { isLoopbackAddress, remoteAddress } from '@jarvis/lan';
 
 export interface CoreServerOptions {
   port: number;
@@ -32,6 +47,7 @@ export interface CoreServerOptions {
   permissions?: PermissionEngine;
   voice?: VoiceRuntime;
   tts?: TtsRuntime;
+  lan?: LanRuntime;
   /** When true, voice/TTS stacks prefer mocks (tests). */
   forceMockVoice?: boolean;
 }
@@ -39,39 +55,21 @@ export interface CoreServerOptions {
 export interface CoreServer {
   server: Server;
   port: number;
+  host: string;
   store: CoreStore;
   model: ModelRuntime;
   permissions: PermissionEngine;
   voice: VoiceRuntime;
   tts: TtsRuntime;
+  lan: LanRuntime;
   shutdown: (timeoutMs?: number) => Promise<void>;
 }
 
 const VERSION = '0.1.0';
 
-function isAllowedOrigin(origin: string | undefined): boolean {
-  if (origin === undefined || origin === 'null') return true;
-  try {
-    const url = new URL(origin);
-    if (url.protocol === 'tauri:') return true;
-    if (url.hostname === 'tauri.localhost') return true;
-    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return true;
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function applyCors(req: IncomingMessage, res: ServerResponse): void {
-  const origin = req.headers.origin;
-  if (typeof origin === 'string' && isAllowedOrigin(origin)) {
-    res.setHeader('access-control-allow-origin', origin);
-    res.setHeader('vary', 'Origin');
-  } else if (origin === undefined) {
-    res.setHeader('access-control-allow-origin', '*');
-  }
-  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('access-control-allow-headers', 'content-type');
+/** Opaque recent/project key for mobile — not reversible to a filesystem path. */
+function mobileProjectKey(rootPath: string): string {
+  return createHash('sha256').update(rootPath).digest('hex').slice(0, 24);
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -108,10 +106,24 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export async function startCoreServer(options: CoreServerOptions): Promise<CoreServer> {
-  const host = options.host ?? '127.0.0.1';
+  const lan =
+    options.lan ??
+    (await createLanRuntime(
+      options.host !== undefined ? { host: options.host } : undefined,
+    ));
+  const host = lan.bindHost;
   const store = options.store ?? createCoreStore();
   if (!store.memory) {
     store.setMemory(await createMemoryRuntime());
+  }
+  if (!store.jobs) {
+    store.setJobs(createJobRuntime(store));
+  }
+  if (!store.stats) {
+    store.setStats(createStatsRuntime(store));
+  }
+  if (!store.autonomy) {
+    store.setAutonomy(createAutonomyRuntime(store));
   }
   const model = options.model ?? createModelRuntime();
   const permissions = options.permissions ?? createPermissionEngine();
@@ -120,6 +132,7 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     (await createTtsRuntime({
       ...(options.forceMockVoice !== undefined ? { forceMock: options.forceMockVoice } : {}),
     }));
+  store.setTts(tts);
   const voice =
     options.voice ??
     (await createVoiceRuntime({
@@ -129,10 +142,16 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
       tts,
       ...(options.forceMockVoice !== undefined ? { forceMock: options.forceMockVoice } : {}),
     }));
+  wireAutonomyP0Escalation({
+    store,
+    provider: model.provider,
+    resolveProfile: (id) => model.resolveProfile(id),
+    permissions,
+  });
   const startedAt = Date.now();
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, store, model, permissions, voice, tts, startedAt);
+    void handleRequest(req, res, store, model, permissions, voice, tts, lan, startedAt);
   });
 
   const sockets = new Set<Socket>();
@@ -141,7 +160,18 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
     socket.on('close', () => sockets.delete(socket));
   });
 
-  const voiceWs = attachVoiceWebSocket(server, voice);
+  const voiceWs = attachVoiceWebSocket(server, voice, {
+    authorize: async (req) => {
+      const addr = remoteAddress(req);
+      if (isLoopbackAddress(addr)) return true;
+      const hostHdr = req.headers.host ?? '127.0.0.1';
+      const url = new URL(req.url ?? '/', `http://${hostHdr}`);
+      const token = url.searchParams.get('token') ?? undefined;
+      if (!token) return false;
+      const device = await lan.store.authenticate(token);
+      return device !== undefined;
+    },
+  });
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -156,14 +186,17 @@ export async function startCoreServer(options: CoreServerOptions): Promise<CoreS
   return {
     server,
     port: address.port,
+    host,
     store,
     model,
     permissions,
     voice,
     tts,
+    lan,
     shutdown: async (timeoutMs = 5000) => {
       await voice.shutdown();
       tts.stop();
+      store.stats?.shutdown();
       store.memory?.shutdown();
       store.services.shutdownAll();
       await voiceWs.close();
@@ -190,9 +223,10 @@ async function handleRequest(
   permissions: PermissionEngine,
   voice: VoiceRuntime,
   tts: TtsRuntime,
+  lan: LanRuntime,
   startedAt: number,
 ): Promise<void> {
-  applyCors(req, res);
+  applyLanCors(req, res, lan);
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -204,17 +238,202 @@ async function handleRequest(
   const pathOnly = url.split('?')[0] ?? '/';
 
   try {
+    const gate = await gateLanRequest(lan, req, pathOnly);
+    if (!gate.ok) {
+      sendJson(res, gate.status, { error: gate.error });
+      return;
+    }
+
+    if (tryServeMobile(req, res, pathOnly)) {
+      return;
+    }
+
     if (req.method === 'GET' && pathOnly === '/health') {
       sendJson(res, 200, {
         status: 'ok',
         version: VERSION,
         uptimeMs: Date.now() - startedAt,
+        lan: {
+          bindHost: lan.bindHost,
+          mobileUrl: lan.mobileBaseUrl(
+            typeof serverPortFromReq(req) === 'number' ? serverPortFromReq(req)! : 4820,
+          ),
+        },
       });
       return;
     }
 
-    if (req.method === 'GET' && pathOnly === '/v1/model/health') {
-      const health = await model.provider.health(model.profile);
+    // --- LAN pairing / device management ---
+    if (req.method === 'POST' && pathOnly === '/v1/lan/pairing') {
+      // Desktop (loopback) only — gate already enforced desktop_only for non-loopback.
+      const pairing = await lan.store.createPairing();
+      const port = serverPortFromReq(req) ?? 4820;
+      sendJson(res, 200, {
+        code: pairing.code,
+        expiresAt: pairing.expiresAt,
+        mobileUrl: lan.mobileBaseUrl(port),
+        qrPayload: `${lan.mobileBaseUrl(port)}#pair=${pairing.code}`,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/lan/pair') {
+      const body = (await readJsonBody(req)) as { code?: unknown; deviceName?: unknown };
+      const code = typeof body.code === 'string' ? body.code : '';
+      const deviceName = typeof body.deviceName === 'string' ? body.deviceName : 'Mobile';
+      const result = await lan.store.redeemPairing(code, deviceName);
+      if ('error' in result) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, {
+        token: result.token,
+        device: {
+          id: result.device.id,
+          name: result.device.name,
+          expiresAt: result.device.expiresAt,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/lan/devices') {
+      sendJson(res, 200, { devices: await lan.store.listDevices() });
+      return;
+    }
+
+    const revokeMatch = /^\/v1\/lan\/devices\/([0-9a-f-]{36})$/i.exec(pathOnly);
+    if (req.method === 'DELETE' && revokeMatch) {
+      const ok = await lan.store.revoke(revokeMatch[1]!);
+      sendJson(res, ok ? 200 : 404, ok ? { revoked: true } : { error: 'not_found' });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/mobile/status') {
+      const project = store.project
+        ? {
+            id: store.project.id,
+            displayName: store.project.displayName,
+            // Intentionally omit rootPath for mobile clients.
+          }
+        : undefined;
+      sendJson(res, 200, {
+        project,
+        session: store.session
+          ? { id: store.session.id, status: store.session.status }
+          : undefined,
+        brain: store.brain
+          ? { status: store.pendingBrainPath ? 'indexing' : 'ready' }
+          : store.pendingBrainPath
+            ? { status: 'indexing' }
+            : { status: 'none' },
+        device: gate.device
+          ? { id: gate.device.id, name: gate.device.name }
+          : undefined,
+      });
+      return;
+    }
+
+    // Mobile project picker — recents / name search without exposing Mac paths.
+    if (req.method === 'GET' && pathOnly === '/v1/mobile/projects') {
+      const recents = await loadProjectRecents();
+      sendJson(res, 200, {
+        projects: recents.map((r) => ({
+          key: mobileProjectKey(r.rootPath),
+          displayName: r.displayName,
+          selectedAt: r.selectedAt,
+        })),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/mobile/project') {
+      const body = (await readJsonBody(req)) as { key?: unknown; name?: unknown };
+      const key = typeof body.key === 'string' ? body.key.trim() : '';
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      let targetPath = '';
+      if (key) {
+        const recents = await loadProjectRecents();
+        const hit = recents.find((r) => mobileProjectKey(r.rootPath) === key);
+        if (!hit) {
+          sendJson(res, 404, { error: 'project_not_found' });
+          return;
+        }
+        targetPath = hit.rootPath;
+      } else if (name) {
+        const hits = await findProjectsByName(name, { limit: 10 });
+        if (hits.length === 0) {
+          sendJson(res, 404, { error: 'project_not_found', message: `No folder matching "${name}"` });
+          return;
+        }
+        const best = hits[0]!;
+        const second = hits[1];
+        if (
+          hits.length > 1 &&
+          (best.score === second?.score ||
+            (best.score < 100 && second && best.score - second.score < 20))
+        ) {
+          sendJson(res, 409, {
+            error: 'ambiguous',
+            matches: hits.slice(0, 5).map((h) => ({
+              key: mobileProjectKey(h.rootPath),
+              displayName: h.displayName,
+            })),
+          });
+          return;
+        }
+        targetPath = best.rootPath;
+      } else {
+        sendJson(res, 400, { error: 'key_or_name_required' });
+        return;
+      }
+      try {
+        const result = await selectProject(store, targetPath);
+        const finalized = await finalizeProjectMount(store, result.project, { tts });
+        sendJson(res, 200, {
+          project: {
+            id: result.project.id,
+            displayName: result.project.displayName,
+          },
+          session: result.session
+            ? { id: result.session.id, status: result.session.status }
+            : undefined,
+          brain: finalized.brain,
+          playbook: finalized.summary,
+        });
+      } catch (err: unknown) {
+        if (isSandboxError(err)) {
+          sendJson(res, 400, { error: err.code, message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/mobile/graph') {
+      if (!store.brain) {
+        sendJson(res, 200, { nodes: [], edges: [] });
+        return;
+      }
+      const graph = store.brain.store.listGraph();
+      // Titles only — strip filesystem paths from mobile responses.
+      sendJson(res, 200, {
+        nodes: graph.nodes.map((n) => ({
+          id: n.id,
+          title: n.title,
+        })),
+        edges: graph.edges
+          .filter((e) => typeof e.target === 'string')
+          .map((e) => ({
+            source: e.source,
+            target: e.target as string,
+          })),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/model/health') {      const health = await model.provider.health(model.profile);
       sendJson(res, health.ok ? 200 : 503, {
         health,
         profile: model.profile,
@@ -232,7 +451,54 @@ async function handleRequest(
         sendJson(res, 404, { error: 'no_project' });
         return;
       }
+      if (!gate.loopback) {
+        sendJson(res, 200, {
+          project: {
+            id: store.project.id,
+            displayName: store.project.displayName,
+          },
+          session: store.session
+            ? { id: store.session.id, status: store.session.status }
+            : undefined,
+        });
+        return;
+      }
       sendJson(res, 200, { project: store.project, session: store.session });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/project/roots') {
+      sendJson(res, 200, { roots: await projectSearchRoots() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/project/recents') {
+      sendJson(res, 200, { recents: await loadProjectRecents() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/project/browse') {
+      const raw = new URL(url, 'http://127.0.0.1').searchParams.get('path');
+      const target =
+        typeof raw === 'string' && raw.trim() !== ''
+          ? raw
+          : (await projectSearchRoots())[0] ?? '';
+      if (target === '') {
+        sendJson(res, 400, { error: 'path_required' });
+        return;
+      }
+      try {
+        sendJson(res, 200, await browseProjectDir(target));
+      } catch (err: unknown) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code: unknown }).code)
+            : 'browse_failed';
+        sendJson(res, 400, {
+          error: code,
+          message: err instanceof Error ? err.message : 'browse_failed',
+        });
+      }
       return;
     }
 
@@ -244,16 +510,22 @@ async function handleRequest(
       }
       try {
         const result = await selectProject(store, body.path);
-        // A project with a brain mounts it without a second question; one
-        // without a brain proceeds silently. Discovery is quick; the index
-        // itself runs detached, so this does not delay the response.
-        const brain = await startBrainAutoMount(store, result.project);
-        await store.memory?.ensureProject(result.project.rootPath);
+        // Brain + playbook + memory cache + ready cue. Brain indexing still
+        // runs detached so selection stays snappy.
+        const finalized = await finalizeProjectMount(store, result.project, { tts });
+        const readyEvent = {
+          type: 'project.ready' as const,
+          projectId: result.project.id,
+          displayName: result.project.displayName,
+          playbook: finalized.summary,
+        };
         sendJson(res, 200, {
           project: result.project,
           session: result.session,
-          brain,
-          events: result.events,
+          brain: finalized.brain,
+          playbook: finalized.summary,
+          readyCue: finalized.readyCue,
+          events: [...result.events, readyEvent],
         });
       } catch (err: unknown) {
         if (isSandboxError(err)) {
@@ -654,14 +926,108 @@ async function handleRequest(
       return;
     }
 
+    if (req.method === 'GET' && pathOnly === '/v1/jobs') {
+      sendJson(res, 200, { jobs: store.jobs?.list() ?? [] });
+      return;
+    }
+
+    if (req.method === 'POST' && /^\/v1\/jobs\/[^/]+\/cancel$/.test(pathOnly)) {
+      const id = decodeURIComponent(pathOnly.slice('/v1/jobs/'.length, pathOnly.lastIndexOf('/')));
+      const jobs = store.jobs;
+      if (!jobs) {
+        sendJson(res, 503, { error: 'jobs_unavailable' });
+        return;
+      }
+      const existing = jobs.get(id);
+      if (!existing) {
+        sendJson(res, 404, { error: 'job_not_found' });
+        return;
+      }
+      if (existing.status !== 'queued' && existing.status !== 'running') {
+        sendJson(res, 409, { error: 'job_not_cancellable', status: existing.status, job: existing });
+        return;
+      }
+      const job = jobs.cancel(id);
+      sendJson(res, 200, { job });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly.startsWith('/v1/jobs/')) {
+      const id = decodeURIComponent(pathOnly.slice('/v1/jobs/'.length));
+      const job = store.jobs?.get(id);
+      if (!job) {
+        sendJson(res, 404, { error: 'job_not_found' });
+        return;
+      }
+      sendJson(res, 200, { job });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/stats') {
+      if (!store.project || !store.stats) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const view = store.stats.getView();
+      sendJson(res, 200, {
+        catalog: store.stats.catalogText,
+        snapshot: view ?? null,
+        secretsHint: '~/Library/Application Support/Jarvis/secrets/<projectKey>.env',
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathOnly === '/v1/background-jobs') {
+      if (!store.project || !store.stats) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      const jobs = [
+        ...store.stats.listBackgroundJobs(),
+        ...(store.autonomy?.listBackgroundJobs() ?? []),
+      ];
+      sendJson(res, 200, { jobs });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/stats/collect') {
+      if (!store.project || !store.stats) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      await store.stats.collectNow();
+      sendJson(res, 200, { snapshot: store.stats.getView() ?? null });
+      return;
+    }
+
+    if (req.method === 'POST' && pathOnly === '/v1/stats/brief') {
+      if (!store.project || !store.stats) {
+        sendJson(res, 409, { error: 'no_project' });
+        return;
+      }
+      store.stats.markBriefed();
+      const view = store.stats.emitBriefHud();
+      sendJson(res, 200, { snapshot: view ?? null });
+      return;
+    }
+
     if (req.method === 'GET' && pathOnly === '/v1/agents') {
       sendJson(res, 200, {
-        agents: listAgentDefinitions().map((a) => ({
-          id: a.id,
-          purpose: a.purpose,
-          allowedTools: a.allowedTools,
-          maxSteps: a.maxSteps,
-        })),
+        agents: listAgentDefinitions().map((a) => {
+          const effective = model.resolveProfile(a.modelProfileId);
+          return {
+            id: a.id,
+            displayName: AGENT_DISPLAY_NAMES[a.id] ?? a.id,
+            purpose: a.purpose,
+            modelProfileId: a.modelProfileId,
+            modelDisplayName: effective.displayName,
+            model: effective.model,
+            provider: effective.provider,
+            modelFallback: effective.id !== a.modelProfileId,
+            allowedTools: a.allowedTools,
+            maxSteps: a.maxSteps,
+          };
+        }),
       });
       return;
     }
@@ -699,6 +1065,7 @@ async function handleRequest(
           store,
           provider: model.provider,
           profile: model.profile,
+          resolveProfile: (id) => model.resolveProfile(id),
           signal: controller.signal,
           permissions,
         })) {
@@ -730,10 +1097,7 @@ async function handleRequest(
     }
 
     if (req.method === 'POST' && pathOnly === '/v1/chat') {
-      if (!store.project || !store.session) {
-        sendJson(res, 409, { error: 'no_project' });
-        return;
-      }
+      const session = store.ensureSession();
       const body = (await readJsonBody(req)) as { message?: unknown };
       if (typeof body.message !== 'string' || body.message.trim() === '') {
         sendJson(res, 400, { error: 'message_required' });
@@ -758,16 +1122,20 @@ async function handleRequest(
       const userMessage = body.message.trim();
       // Captured before streaming: the finally below runs after the request may
       // have been torn down, and store.session could have changed by then.
-      const sessionIdForTurn = store.session.id;
+      const sessionIdForTurn = session.id;
+      // Jarvis always replies in English (user may write in ES or EN).
+      const ephemeralSystem = languageReplyInstruction();
       let assistantText = '';
       try {
         for await (const event of runChat({
-          project: store.project,
-          sessionId: store.session.id,
+          ...(store.project !== undefined ? { project: store.project } : {}),
+          sessionId: session.id,
           store,
           provider: model.provider,
           profile: model.profile,
+          resolveProfile: (id) => model.resolveProfile(id),
           userMessage,
+          ephemeralSystem,
           history: store.chatHistory(),
           signal: controller.signal,
           permissions,
@@ -1004,4 +1372,13 @@ async function handleRequest(
       res.end();
     }
   }
+}
+
+function serverPortFromReq(req: IncomingMessage): number | undefined {
+  const host = req.headers.host;
+  if (!host) return undefined;
+  const idx = host.lastIndexOf(':');
+  if (idx === -1) return undefined;
+  const port = Number(host.slice(idx + 1));
+  return Number.isInteger(port) ? port : undefined;
 }

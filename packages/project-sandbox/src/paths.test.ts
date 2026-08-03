@@ -7,6 +7,7 @@ import {
   isContained,
   resolveContainedFile,
   resolveContainedPath,
+  resolveCreatableContainedPath,
   shouldIgnoreDir,
   toProjectRelative,
 } from './index.js';
@@ -139,6 +140,26 @@ describe('resolveContainedPath', () => {
   });
 });
 
+describe('resolveCreatableContainedPath', () => {
+  it('allows missing nested paths inside the root', async () => {
+    const dir = await makeFixture();
+    const root = await canonicalizeRoot(dir);
+    const resolved = await resolveCreatableContainedPath(
+      root,
+      'specs/features/FEAT-001-demo/01-Context.md',
+    );
+    expect(resolved).toBe(path.join(root, 'specs', 'features', 'FEAT-001-demo', '01-Context.md'));
+  });
+
+  it('still blocks escapes for creatable paths', async () => {
+    const dir = await makeFixture();
+    const root = await canonicalizeRoot(dir);
+    await expect(resolveCreatableContainedPath(root, '../outside/x')).rejects.toMatchObject({
+      code: 'escape',
+    });
+  });
+});
+
 describe('resolveContainedFile', () => {
   it('rejects directories', async () => {
     const dir = await makeFixture();
@@ -146,6 +167,7 @@ describe('resolveContainedFile', () => {
     await expect(resolveContainedFile(root, 'src')).rejects.toMatchObject({ code: 'not_a_file' });
   });
 });
+
 
 describe('isContained', () => {
   it('does not treat a prefix sibling as contained', () => {

@@ -16,7 +16,10 @@ const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
 export const SearchTextInputSchema = z.object({
   query: z.string().min(1).max(500),
   path: z.string().min(1).default('.'),
-  /** Simple substring glob on the relative path, e.g. "*.ts" or "src/**". `*` matches any chars except `/`; `**` matches across `/`. */
+  // Optional filename/path filter. A slash-free pattern like "*.ts" matches that
+  // filename at ANY depth; a pattern containing a slash (e.g. "src/**") anchors
+  // to a directory from the project root. `*` matches any chars except `/`;
+  // `**` matches across `/`.
   glob: z.string().min(1).max(200).optional(),
   maxMatches: z.number().int().min(1).max(500).default(DEFAULT_MAX_MATCHES),
   maxFileBytes: z
@@ -43,7 +46,7 @@ export const SearchTextOutputSchema = z.object({
 export const searchTextDeclaration: ToolDeclaration = {
   name: 'search_text',
   description:
-    'Search for a literal substring in text files inside the active project. Skips binaries and heavy directories.',
+    'Search for a literal substring in text files inside the active project. The query is matched verbatim (case-sensitive, no regex) — search for code identifiers, symbols, or exact strings (e.g. "numCtx", "qwen", "class Foo"), not natural-language phrases. Optionally narrow by filename with `glob`. Skips binaries and heavy directories.',
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 15_000,
@@ -72,7 +75,17 @@ function globToRegExp(glob: string): RegExp {
 function matchesGlob(relPath: string, glob: string | undefined): boolean {
   if (glob === undefined) return true;
   const posix = relPath.split(path.sep).join('/');
-  return globToRegExp(glob).test(posix);
+  const re = globToRegExp(glob);
+  // A slash-free pattern (e.g. "*.ts") matches the FILENAME at any depth — what
+  // callers and models expect. Anchoring it to the full relative path made
+  // "*.ts" match only top-level files and silently scan nothing in nested repos.
+  // Use a pattern with a slash (e.g. "src/**", "packages/**/*.ts") to anchor to
+  // a directory from the project root.
+  if (!glob.includes('/')) {
+    const base = posix.slice(posix.lastIndexOf('/') + 1);
+    return re.test(base);
+  }
+  return re.test(posix);
 }
 
 async function searchFile(

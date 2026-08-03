@@ -20,8 +20,20 @@ async function main(): Promise<void> {
 
   announceExperimentalDeps();
 
-  const core = await startCoreServer({ port });
-  console.log(`[core] listening on http://127.0.0.1:${core.port}`);
+  const core = await startCoreServer({
+    port,
+    ...(process.env['JARVIS_CORE_HOST'] !== undefined
+      ? { host: process.env['JARVIS_CORE_HOST'] }
+      : {}),
+  });
+  const displayHost = core.host === '0.0.0.0' ? '127.0.0.1' : core.host;
+  console.log(`[core] listening on http://${displayHost}:${core.port}`);
+  if (core.host !== '127.0.0.1' && core.host !== '::1') {
+    console.log(`[core] mobile client: ${core.lan.mobileBaseUrl(core.port)}`);
+    console.log(
+      '[core] LAN bind active — pair phones from Desktop → Devices. Firewall: allow TCP on this port for private interfaces only.',
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = (signal: string): void => {

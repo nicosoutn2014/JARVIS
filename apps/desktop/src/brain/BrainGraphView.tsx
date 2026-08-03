@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BrainEdge, BrainIndexStats, BrainNode } from '@jarvis/contracts';
 import { GraphCanvas } from './GraphCanvas.js';
 import { resolveQuality } from './quality.js';
-import { useForceLayout } from './useForceLayout.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 
@@ -15,6 +14,8 @@ export interface BrainGraphViewProps {
   ambiguousCandidates?: string[];
   highlightedIds: readonly string[];
   onConfirmBrain: (path: string) => void;
+  /** Render just the graph canvas (no panel chrome / toolbar) — used inside the orb. */
+  bare?: boolean;
 }
 
 interface GraphPayload {
@@ -27,8 +28,15 @@ interface GraphPayload {
 }
 
 export function BrainGraphView(props: BrainGraphViewProps): React.JSX.Element | null {
-  const { projectId, brainStatus, brainPath, ambiguousCandidates, highlightedIds, onConfirmBrain } =
-    props;
+  const {
+    projectId,
+    brainStatus,
+    brainPath,
+    ambiguousCandidates,
+    highlightedIds,
+    onConfirmBrain,
+    bare,
+  } = props;
 
   const [nodes, setNodes] = useState<BrainNode[]>([]);
   const [edges, setEdges] = useState<BrainEdge[]>([]);
@@ -74,6 +82,7 @@ export function BrainGraphView(props: BrainGraphViewProps): React.JSX.Element | 
     <BrainGraphReady
       projectId={projectId}
       brainStatus={brainStatus === 'indexing' ? 'indexing' : 'ready'}
+      bare={bare === true}
       {...(brainPath !== undefined ? { brainPath } : {})}
       highlightedIds={highlightedIds}
       nodes={nodes}
@@ -105,6 +114,7 @@ export function BrainGraphView(props: BrainGraphViewProps): React.JSX.Element | 
 interface ReadyProps {
   projectId: string;
   brainStatus: 'indexing' | 'ready';
+  bare: boolean;
   brainPath?: string;
   highlightedIds: readonly string[];
   nodes: BrainNode[];
@@ -133,9 +143,8 @@ interface ReadyProps {
 
 function BrainGraphReady(props: ReadyProps): React.JSX.Element {
   const {
-    projectId,
+    bare,
     brainStatus,
-    brainPath,
     highlightedIds,
     nodes,
     setNodes,
@@ -200,13 +209,6 @@ function BrainGraphReady(props: ReadyProps): React.JSX.Element {
     return () => window.removeEventListener('resize', onResize);
   }, [setWidth]);
 
-  const { positions, ready: layoutReady } = useForceLayout(
-    projectId,
-    brainPath ?? stats?.brainPath,
-    nodes,
-    edges,
-  );
-
   const quality = useMemo(() => resolveQuality(nodes.length, width), [nodes.length, width]);
 
   const visibleEdges = useMemo(() => {
@@ -215,6 +217,30 @@ function BrainGraphReady(props: ReadyProps): React.JSX.Element {
   }, [edges, neighborsOnly, selectedId]);
 
   const selected = selectedId ? nodes.find((n) => n.id === selectedId) : undefined;
+
+  // Bare mode: just the living graph, no panel/toolbar — it lives inside the orb.
+  if (bare) {
+    if (brainStatus === 'indexing' && nodes.length === 0) {
+      return (
+        <div className="brain-indexing bare" aria-live="polite">
+          <div className="brain-indexing-pulse" />
+        </div>
+      );
+    }
+    return (
+      <GraphCanvas
+        nodes={nodes}
+        edges={visibleEdges}
+        quality={quality}
+        selectedId={selectedId}
+        highlightedIds={highlightedIds}
+        focusId={focusId}
+        filterQuery={filterQuery}
+        onSelect={setSelectedId}
+        resetToken={resetToken}
+      />
+    );
+  }
 
   return (
     <section className="panel brain-panel" aria-label="Brain graph">
@@ -260,7 +286,7 @@ function BrainGraphReady(props: ReadyProps): React.JSX.Element {
             setResetToken(resetToken + 1);
           }}
         >
-          Reset camera
+          Reset view
         </button>
         <button type="button" onClick={() => setFallbackOpen(!fallbackOpen)}>
           {fallbackOpen ? 'Hide list' : 'List view'}
@@ -276,8 +302,6 @@ function BrainGraphReady(props: ReadyProps): React.JSX.Element {
         <GraphCanvas
           nodes={nodes}
           edges={visibleEdges}
-          positions={positions}
-          layoutReady={layoutReady}
           quality={quality}
           selectedId={selectedId}
           highlightedIds={highlightedIds}

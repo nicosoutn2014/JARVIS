@@ -3,7 +3,63 @@ import { MockProvider, getProfile } from '@jarvis/model-gateway';
 import { ProjectSchema } from '@jarvis/contracts';
 import { createPermissionEngine } from '@jarvis/permissions';
 import { createCoreStore } from '../store.js';
-import { runChat } from './orchestrator.js';
+import { extractLeakedToolCalls, extractOpsBriefSpoken, runChat } from './orchestrator.js';
+import { emptyAfterToolsNudgeMessage } from './system-prompt.js';
+
+const KNOWN = ['brain_search', 'search_text', 'read_file', 'list_files'];
+
+describe('extractLeakedToolCalls', () => {
+  it('recovers a bare JSON tool call written as text', () => {
+    const text =
+      'Voy a buscar. {"name": "brain_search", "arguments": {"query": "cancelación", "limit": 5}}';
+    const calls = extractLeakedToolCalls(text, KNOWN);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      name: 'brain_search',
+      arguments: { query: 'cancelación', limit: 5 },
+    });
+  });
+
+  it('recovers a Hermes <tool_call> block', () => {
+    const text = '<tool_call>\n{"name": "search_text", "arguments": {"query": "numCtx"}}\n</tool_call>';
+    const calls = extractLeakedToolCalls(text, KNOWN);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ name: 'search_text', arguments: { query: 'numCtx' } });
+  });
+
+  it('accepts the parameters key as an alias for arguments', () => {
+    const calls = extractLeakedToolCalls('{"name":"read_file","parameters":{"path":"a.ts"}}', KNOWN);
+    expect(calls[0]).toMatchObject({ name: 'read_file', arguments: { path: 'a.ts' } });
+  });
+
+  it('ignores unknown tool names and ordinary prose', () => {
+    expect(extractLeakedToolCalls('The "name" of the file is foo.', KNOWN)).toHaveLength(0);
+    expect(extractLeakedToolCalls('{"name": "not_a_tool", "arguments": {}}', KNOWN)).toHaveLength(0);
+    expect(extractLeakedToolCalls('just a normal answer with no calls', KNOWN)).toHaveLength(0);
+  });
+});
+
+describe('ops_brief silent-turn guards', () => {
+  it('extracts spokenOutline and ignores skips', () => {
+    expect(
+      extractOpsBriefSpoken({
+        ok: true,
+        spokenOutline: '  Twelve bookings today. One P0 on Sentry.  ',
+      }),
+    ).toBe('Twelve bookings today. One P0 on Sentry.');
+    expect(
+      extractOpsBriefSpoken({
+        spokenOutline: 'Skipped unsolicited brief (recently briefed; no P0 override).',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('nudge insists on a spoken reply after tools', () => {
+    expect(emptyAfterToolsNudgeMessage()).toMatch(/no spoken reply/i);
+    expect(emptyAfterToolsNudgeMessage()).toMatch(/spokenOutline/i);
+    expect(emptyAfterToolsNudgeMessage()).toMatch(/verbatim/i);
+  });
+});
 
 describe('runChat orchestrator', () => {
   it('routes mock tool calls through invokeTool and finishes with text', async () => {

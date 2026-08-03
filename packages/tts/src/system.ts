@@ -6,9 +6,8 @@ import type { TtsHealth, TtsProfile } from '@jarvis/contracts';
 import type { AudioChunk, SpeakOptions, TTSProvider } from './provider.js';
 
 /**
- * macOS `say` fallback. Produces an AIFF file then yields its bytes as a single
- * chunk (not PCM — profile.responseFormat stays `wav`/`aiff`-ish for debug).
- * Used only when Kokoro is down; tests should prefer MockTtsProvider.
+ * macOS `say` fallback. Emits **int16le mono PCM** at the profile sample rate
+ * (not raw AIFF — the desktop player expects PCM).
  */
 export class SystemTtsProvider implements TTSProvider {
   readonly id = 'system';
@@ -48,17 +47,39 @@ export class SystemTtsProvider implements TTSProvider {
     if (options.signal.aborted) return;
     await whichSay();
     const dir = await mkdtemp(path.join(tmpdir(), 'jarvis-tts-'));
-    const out = path.join(dir, 'out.aiff');
+    const out = path.join(dir, 'out.wav');
     const voice = options.voice ?? profile.voice;
+    const rate = profile.sampleRate || 24_000;
     try {
-      await runSay(text, voice, out, options.signal);
+      await runSay(text, voice, out, rate, options.signal);
       if (options.signal.aborted) return;
-      const bytes = new Uint8Array(await readFile(out));
-      yield { bytes, seq: 0 };
+      const file = new Uint8Array(await readFile(out));
+      const pcm = extractWavPcm16(file);
+      if (pcm.byteLength > 0) yield { bytes: pcm, seq: 0 };
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+}
+
+/** Pull int16le PCM payload from a simple WAVE file. */
+export function extractWavPcm16(file: Uint8Array): Uint8Array {
+  if (file.byteLength < 44) return new Uint8Array(0);
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  if (view.getUint32(0, false) !== 0x52494646 /* RIFF */) return new Uint8Array(0);
+  let offset = 12;
+  while (offset + 8 <= file.byteLength) {
+    const id =
+      String.fromCharCode(file[offset]!, file[offset + 1]!, file[offset + 2]!, file[offset + 3]!);
+    const size = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    if (id === 'data') {
+      return file.subarray(dataStart, Math.min(dataStart + size, file.byteLength));
+    }
+    offset = dataStart + size + (size % 2);
+  }
+  // Fallback: classic 44-byte PCM header.
+  return file.subarray(44);
 }
 
 function whichSay(): Promise<void> {
@@ -72,9 +93,19 @@ function whichSay(): Promise<void> {
   });
 }
 
-function runSay(text: string, voice: string, outFile: string, signal: AbortSignal): Promise<void> {
+function runSay(
+  text: string,
+  voice: string,
+  outFile: string,
+  sampleRate: number,
+  signal: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('say', ['-v', voice, '-o', outFile, text], { stdio: 'ignore' });
+    const child = spawn(
+      'say',
+      ['-v', voice, '-o', outFile, '--data-format=LEI16@' + String(sampleRate), text],
+      { stdio: 'ignore' },
+    );
     const onAbort = (): void => {
       child.kill('SIGTERM');
       reject(new Error('cancelled'));

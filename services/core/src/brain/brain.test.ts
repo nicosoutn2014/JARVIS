@@ -212,18 +212,53 @@ describe('retrieval events reach the client', () => {
     const { MockProvider, getProfile } = await import('@jarvis/model-gateway');
 
     const provider = new MockProvider();
+    // Jarvis delegates to discovery; discovery runs brain_search (jarvis no longer
+    // has brain tools on the happy path).
     provider.enqueue({
       events: [
         {
           type: 'tool_call',
-          call: { id: 'c1', name: 'brain_search', arguments: { query: 'architecture' } },
+          call: {
+            id: 'c1',
+            name: 'delegate',
+            arguments: {
+              agentId: 'discovery',
+              goal: 'Qué dice el brain sobre arquitectura',
+            },
+          },
         },
+      ],
+    });
+    provider.enqueue({
+      events: [
+        {
+          type: 'tool_call',
+          call: { id: 'c2', name: 'brain_search', arguments: { query: 'architecture' } },
+        },
+      ],
+    });
+    provider.enqueue({
+      events: [
+        { type: 'text.delta', text: 'Hay notas de arquitectura en el brain.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    });
+    provider.enqueue({
+      events: [
+        { type: 'text.delta', text: 'El brain describe la arquitectura del proyecto.' },
+        { type: 'done', finishReason: 'stop' },
       ],
     });
     const profile = getProfile('mock');
     const core = await startCoreServer({
       port: 0,
-      model: { provider, profile, profiles: [profile] },
+      model: {
+        provider,
+        profile,
+        profiles: [profile],
+        openCodeAvailable: false,
+        resolveProfile: () => profile,
+      },
     });
     try {
       const base = `http://127.0.0.1:${core.port}`;

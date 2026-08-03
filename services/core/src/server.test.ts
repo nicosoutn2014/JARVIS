@@ -157,7 +157,13 @@ describe('core server', () => {
 
     core = await startCoreServer({
       port: 0,
-      model: { provider, profile, profiles: [profile] },
+      model: {
+        provider,
+        profile,
+        profiles: [profile],
+        openCodeAvailable: false,
+        resolveProfile: () => profile,
+      },
     });
     const base = `http://127.0.0.1:${core.port}`;
     await fetch(`${base}/v1/project`, {

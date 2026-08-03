@@ -1,0 +1,28 @@
+{
+  "name": "@jarvis/browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "On-demand Playwright browser sessions. Never resident — launch only when approved.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "playwright": "^1.54.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^3.0.0"
+  }
+}

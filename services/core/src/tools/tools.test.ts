@@ -227,4 +227,43 @@ describe('search_text', () => {
     });
     expect(result.status).toBe('ok');
   });
+
+  it('slash-free glob matches the filename at any depth', async () => {
+    // hello.txt lives under src/, so an anchored "*.txt" used to match nothing.
+    const { project, sessionId } = await fixture();
+    const store = createCoreStore();
+    const { result } = await invokeTool({
+      toolName: 'search_text',
+      input: { query: 'findme', glob: '*.txt' },
+      project,
+      sessionId,
+      store,
+    });
+    expect(result.status).toBe('ok');
+    const out = result.output as { matches: { path: string }[]; filesScanned: number };
+    expect(out.matches.some((m) => m.path.includes('hello.txt'))).toBe(true);
+    expect(out.filesScanned).toBeGreaterThan(0);
+  });
+
+  it('slashed glob anchors to a directory from the project root', async () => {
+    const { project, sessionId } = await fixture();
+    const store = createCoreStore();
+    const hit = await invokeTool({
+      toolName: 'search_text',
+      input: { query: 'findme', glob: 'src/**' },
+      project,
+      sessionId,
+      store,
+    });
+    expect((hit.result.output as { matches: unknown[] }).matches.length).toBeGreaterThan(0);
+
+    const miss = await invokeTool({
+      toolName: 'search_text',
+      input: { query: 'findme', glob: 'nope/**' },
+      project,
+      sessionId,
+      store,
+    });
+    expect((miss.result.output as { matches: unknown[] }).matches.length).toBe(0);
+  });
 });

@@ -1,13 +1,39 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { ChatEvent, ChatMessage, JarvisEvent, ModelProfile } from '@jarvis/contracts';
 import type { ModelProvider } from '@jarvis/model-gateway';
+import { getProfile } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
 import type { Project } from '@jarvis/contracts';
 import { formatMemoriesForPrompt } from '@jarvis/memory';
+import { listDossierEntries } from '../dossier/store.js';
+import { formatDossierIndexForPrompt } from '../dossier/index-text.js';
+import { resolveContainedFile } from '@jarvis/project-sandbox';
 import type { CoreStore } from '../store.js';
 import { getAgentDefinition } from '../harness/registry.js';
 import { loadAgentPrompt } from '../agents/load.js';
 import { invokeTool, listToolDeclarations } from '../tools/registry.js';
-import { buildProjectContext } from './system-prompt.js';
+import type { ToolHarnessRuntime } from '../tools/types.js';
+import { isLobbyProject, lobbyProject, LOBBY_TOOLS } from '../project/lobby.js';
+import { buildPlaybookContext } from '../project/playbook.js';
+import { extractLeakedToolCalls } from './leaked-tools.js';
+import {
+  buildBrainToc,
+  buildLobbyContext,
+  buildProjectContext,
+  looksLikeAccessDenial,
+  looksLikeNoInfoClaim,
+  looksLikeTechnicalDump,
+  looksLikeColdOpsDump,
+  looksLikeVagueAnswer,
+  shouldNudgeProjectTools,
+  conversationalNudgeMessage,
+  emptyAfterToolsNudgeMessage,
+  substanceNudgeMessage,
+  toolNudgeMessage,
+  warmOpsBriefNudgeMessage,
+} from './system-prompt.js';
+import { expandBrainSearchOutput, expandSearchTextOutput } from './enrich-tools.js';
 import { modelToolDefinitions } from './tool-schemas.js';
 
 export type StreamChatEvent =
@@ -21,8 +47,6 @@ export type StreamChatEvent =
       | { type: 'permission.requested' }
       | { type: 'permission.resolved' }
       | { type: 'permission.receipt' }
-      // Needed by the 3D graph: these say which notes a question actually
-      // touched, so the UI can highlight the real retrieval path.
       | { type: 'brain.node.read' }
       | { type: 'brain.indexed' }
       | { type: 'brain.invalidated' }
@@ -30,6 +54,13 @@ export type StreamChatEvent =
       | { type: 'memory.saved' }
       | { type: 'memory.updated' }
       | { type: 'memory.forgotten' }
+      | { type: 'project.ready' }
+      | { type: 'job.queued' }
+      | { type: 'job.started' }
+      | { type: 'job.completed' }
+      | { type: 'job.failed' }
+      | { type: 'agent.delegated' }
+      | { type: 'agent.completed' }
     >
   | {
       type: 'model.usage';
@@ -42,7 +73,8 @@ export type StreamChatEvent =
   | { type: 'done'; finishReason: string };
 
 export interface RunChatOptions {
-  project: Project;
+  /** Active project, or omit / lobby for pre-mount chat. */
+  project?: Project;
   sessionId: string;
   store: CoreStore;
   provider: ModelProvider;
@@ -56,6 +88,13 @@ export interface RunChatOptions {
   allowedTools?: readonly string[];
   /** Agent whose system prompt to load (default jarvis). */
   agentId?: string;
+  /** Resolve per-agent profiles (OpenCode → local fallback). */
+  resolveProfile?: (profileId: string) => ModelProfile;
+  /**
+   * Ephemeral voice/style instructions (language, spoken brevity). Injected as a
+   * system message for this turn only — never part of the user utterance or history.
+   */
+  ephemeralSystem?: string;
 }
 
 function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent, JarvisEvent> {
@@ -72,8 +111,41 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
     ev.type === 'memory.proposed' ||
     ev.type === 'memory.saved' ||
     ev.type === 'memory.updated' ||
-    ev.type === 'memory.forgotten'
+    ev.type === 'memory.forgotten' ||
+    ev.type === 'project.ready' ||
+    ev.type === 'job.queued' ||
+    ev.type === 'job.started' ||
+    ev.type === 'job.completed' ||
+    ev.type === 'job.failed' ||
+    ev.type === 'agent.delegated' ||
+    ev.type === 'agent.completed'
   );
+}
+
+function resolveTools(project: Project | undefined, agentAllowed: readonly string[], override?: readonly string[]) {
+  if (override) return [...override];
+  if (isLobbyProject(project)) return [...LOBBY_TOOLS];
+  return [...agentAllowed];
+}
+
+/**
+ * Build the brain table-of-contents system message (FEAT-100 style): a bounded
+ * map of hub notes + titles by area, so the model can aim its brain_search /
+ * brain_query instead of searching blind. Never includes note bodies.
+ */
+function brainTocMessage(store: CoreStore, project: Project): string | undefined {
+  const brain = store.brain;
+  if (!brain || isLobbyProject(project) || brain.stats.noteCount === 0) return undefined;
+  try {
+    const nodes = brain.store.listGraph({ maxNodes: 1_500 }).nodes;
+    const toc = buildBrainToc(
+      nodes.map((n) => ({ path: n.path, title: n.title, tags: n.tags, degree: n.degree })),
+    );
+    return toc === '' ? undefined : toc;
+  } catch {
+    // The map is a best-effort aid; never let it break a chat turn.
+    return undefined;
+  }
 }
 
 /**
@@ -81,27 +153,74 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
  * Model output never executes tools. Gated tools pause for user approval.
  */
 export async function* runChat(options: RunChatOptions): AsyncIterable<StreamChatEvent> {
-  const maxRounds = options.maxToolRounds ?? 4;
+  // File-exploration questions chain several tool rounds (list_files →
+  // search_text → read_file …). Six was too few to reach a real answer.
+  const maxRounds = options.maxToolRounds ?? 10;
   const agentId = options.agentId ?? 'jarvis';
   const agent = getAgentDefinition(agentId);
-  const allowedTools = options.allowedTools ?? agent.allowedTools;
-  const allowedSet = new Set(allowedTools);
-  const declarations = listToolDeclarations().filter((d) => allowedSet.has(d.name));
-  const tools = modelToolDefinitions(declarations);
+  const resolveProfile =
+    options.resolveProfile ??
+    ((id: string): ModelProfile => {
+      try {
+        return getProfile(id);
+      } catch {
+        return options.profile;
+      }
+    });
+  // Prefer the agent's declared profile (with runtime fallback) over process default.
+  const profile = resolveProfile(agent.modelProfileId);
+  const harness: ToolHarnessRuntime | undefined =
+    agentId === 'jarvis'
+      ? {
+          provider: options.provider,
+          resolveProfile,
+          ...(options.permissions !== undefined
+            ? { permissions: options.permissions }
+            : {}),
+        }
+      : undefined;
+  let project = options.project ?? options.store.project ?? lobbyProject();
+  let allowedTools = resolveTools(project, agent.allowedTools, options.allowedTools);
+  let tools = modelToolDefinitions(
+    listToolDeclarations().filter((d) => allowedTools.includes(d.name)),
+  );
   const prompt = loadAgentPrompt(agentId);
+  let didAccessNudge = false;
+  let didSubstanceNudge = false;
+  let didConversationalNudge = false;
+  let didEmptyAfterToolsNudge = false;
+  let didWarmOpsNudge = false;
+  let usedToolsThisTurn = false;
+  /** Prefer speaking ops_brief.spokenOutline if the model stays silent after the tool. */
+  let lastOpsBriefSpoken: string | undefined;
+  const brainCtx = (() => {
+    const brain = options.store.brain;
+    if (!brain || isLobbyProject(project)) return undefined;
+    return { brainPath: brain.brainPath, noteCount: brain.stats.noteCount };
+  })();
   const messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
     {
       role: 'system',
-      content: buildProjectContext(options.project.displayName, options.project.rootPath),
+      content: isLobbyProject(project)
+        ? buildLobbyContext()
+        : buildProjectContext(
+            project.displayName,
+            project.rootPath,
+            brainCtx,
+            buildPlaybookContext(options.store.playbook),
+            options.store.stats?.catalogText,
+          ),
     },
   ];
 
-  // Inject retrieved persistent memories as DATA (after project context, before history).
-  if (options.store.memory) {
+  const initialToc = brainTocMessage(options.store, project);
+  if (initialToc) messages.push({ role: 'system', content: initialToc });
+
+  if (options.store.memory && !isLobbyProject(project)) {
     try {
       const memories = await options.store.memory.searchProject(
-        options.project.rootPath,
+        project.rootPath,
         options.userMessage,
         { limit: 8, includeGlobal: true },
       );
@@ -112,6 +231,22 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     } catch {
       // Memory retrieval must never block chat.
     }
+  }
+
+  if (!isLobbyProject(project)) {
+    try {
+      const dossierEntries = await listDossierEntries(project.rootPath, {});
+      const dossierBlock = formatDossierIndexForPrompt(dossierEntries);
+      if (dossierBlock) {
+        messages.push({ role: 'system', content: dossierBlock });
+      }
+    } catch {
+      // Dossier index must never block chat.
+    }
+  }
+
+  if (options.ephemeralSystem && options.ephemeralSystem.trim() !== '') {
+    messages.push({ role: 'system', content: options.ephemeralSystem.trim() });
   }
 
   messages.push(...(options.history ?? []), { role: 'user', content: options.userMessage });
@@ -126,10 +261,47 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       return;
     }
 
+    // If select_project mounted a workspace mid-loop, unlock full tools.
+    const mounted = options.store.project;
+    if (mounted && isLobbyProject(project) && !isLobbyProject(mounted)) {
+      project = mounted;
+      allowedTools = resolveTools(project, agent.allowedTools, options.allowedTools);
+      tools = modelToolDefinitions(
+        listToolDeclarations().filter((d) => allowedTools.includes(d.name)),
+      );
+      messages.push({
+        role: 'system',
+        content: buildProjectContext(
+          project.displayName,
+          project.rootPath,
+          options.store.brain
+            ? {
+                brainPath: options.store.brain.brainPath,
+                noteCount: options.store.brain.stats.noteCount,
+              }
+            : undefined,
+          buildPlaybookContext(options.store.playbook),
+          options.store.stats?.catalogText,
+        ),
+      });
+      const mountToc = brainTocMessage(options.store, project);
+      if (mountToc) messages.push({ role: 'system', content: mountToc });
+      yield { type: 'status', message: `Project mounted: ${project.displayName}` };
+    }
+
     const pendingToolCalls: Array<{ id: string; name: string; arguments: unknown }> = [];
     let assistantText = '';
     let finishReason = 'stop';
     const roundStarted = Date.now();
+    // Hold streamed text when we may discard a bad refusal / vague / dump reply.
+    const holdText =
+      (!isLobbyProject(project) &&
+        shouldNudgeProjectTools(options.userMessage) &&
+        (round === 0 || didAccessNudge)) ||
+      (usedToolsThisTurn &&
+        (!didSubstanceNudge ||
+          !didConversationalNudge ||
+          (lastOpsBriefSpoken !== undefined && !didWarmOpsNudge)));
     yield {
       type: 'status',
       message: round === 0 ? 'Generating…' : `Tool round ${round + 1}…`,
@@ -137,18 +309,25 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
 
     for await (const event of options.provider.chat(
       {
-        profileId: options.profile.id,
+        profileId: profile.id,
         messages,
         tools,
-        timeoutMs: options.profile.timeoutMs,
+        timeoutMs: profile.timeoutMs,
       },
-      options.profile,
+      profile,
       { signal: options.signal },
     )) {
+      if (event.type === 'text.delta') {
+        assistantText += event.text;
+        if (!holdText) {
+          const mapped = mapProviderEvent(event);
+          if (mapped) yield mapped;
+        }
+        continue;
+      }
       const mapped = mapProviderEvent(event);
       if (mapped) yield mapped;
-      if (event.type === 'text.delta') assistantText += event.text;
-      else if (event.type === 'tool_call') {
+      if (event.type === 'tool_call') {
         pendingToolCalls.push({
           id: event.call.id,
           name: event.call.name,
@@ -157,23 +336,200 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       } else if (event.type === 'done') finishReason = event.finishReason;
     }
 
+    // Some local models emit tool calls as plain text — a bare
+    // {"name":…,"arguments":…} blob or a <tool_call> block — instead of using
+    // the native tool-call channel, so the provider never parses them. Recover
+    // those so the call actually runs instead of being shown as the answer.
     if (pendingToolCalls.length === 0) {
+      const leaked = extractLeakedToolCalls(assistantText, allowedTools);
+      if (leaked.length > 0) {
+        pendingToolCalls.push(...leaked);
+        assistantText = '';
+        finishReason = 'tool_calls';
+      }
+    }
+
+    if (pendingToolCalls.length === 0) {
+      const canNudge =
+        round === 0 &&
+        !isLobbyProject(project) &&
+        shouldNudgeProjectTools(options.userMessage) &&
+        (looksLikeAccessDenial(assistantText) || looksLikeNoInfoClaim(assistantText)) &&
+        round + 1 < maxRounds;
+      if (canNudge) {
+        didAccessNudge = true;
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({ role: 'user', content: toolNudgeMessage(options.userMessage) });
+        yield { type: 'status', message: 'Retrying with tools…' };
+        continue;
+      }
+
+      // After a false refusal, if the model still won't call tools, search
+      // ourselves. Mirror the intended flow: the brain is a dictionary — when it
+      // has notes, brain_search first (its hits point at the code). With no
+      // notes, go straight to the code by listing the tree so the model can
+      // then read files instead of giving up.
+      const hasBrainNotes =
+        !!options.store.brain && options.store.brain.stats.noteCount > 0;
+      const fallbackTool = hasBrainNotes && allowedTools.includes('brain_search')
+        ? 'brain_search'
+        : allowedTools.includes('list_files')
+          ? 'list_files'
+          : undefined;
+      if (
+        didAccessNudge &&
+        !isLobbyProject(project) &&
+        fallbackTool &&
+        round + 1 < maxRounds
+      ) {
+        didAccessNudge = false;
+        const callId = randomUUID();
+        const args =
+          fallbackTool === 'brain_search'
+            ? { query: options.userMessage, limit: 8 }
+            : { path: '.', maxDepth: 3 };
+        yield {
+          type: 'status',
+          message: fallbackTool === 'brain_search' ? 'Searching brain…' : 'Listing project files…',
+        };
+        messages.push({
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: callId, name: fallbackTool, arguments: args }],
+        });
+        const invoked = await invokeTool({
+          toolName: fallbackTool,
+          input: args,
+          project,
+          sessionId: options.sessionId,
+          store: options.store,
+          allowedTools,
+          ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
+          ...(harness !== undefined ? { harness } : {}),
+        });
+        for (const ev of invoked.events) {
+          if (isStreamableJarvisEvent(ev)) yield ev;
+        }
+        const resultPayload =
+          invoked.result.status === 'ok'
+            ? await formatToolResultPayload(
+                fallbackTool,
+                invoked.result.output,
+                project,
+                options.store,
+              )
+            : JSON.stringify({
+                status: invoked.result.status,
+                error: invoked.result.error,
+              });
+        usedToolsThisTurn = true;
+        messages.push({
+          role: 'tool',
+          content: truncate(resultPayload, profile.maxContextChars),
+          toolCallId: callId,
+          name: fallbackTool,
+        });
+        continue;
+      }
+
+      // After tools, never finish silent — HUD updates are not a spoken answer.
+      if (usedToolsThisTurn && assistantText.trim() === '') {
+        if (!didEmptyAfterToolsNudge && round + 1 < maxRounds) {
+          didEmptyAfterToolsNudge = true;
+          messages.push({ role: 'assistant', content: '' });
+          messages.push({ role: 'user', content: emptyAfterToolsNudgeMessage() });
+          yield { type: 'status', message: 'Asking for a spoken answer…' };
+          continue;
+        }
+        // Last resort: speak ops_brief facts so voice/chat are never blank after a brief.
+        if (lastOpsBriefSpoken) {
+          assistantText = lastOpsBriefSpoken;
+          yield { type: 'text.delta', text: assistantText };
+          options.store.appendAudit({
+            sessionId: options.sessionId,
+            actor: 'jarvis',
+            category: 'model',
+            summary: 'Chat finished (ops_brief spokenOutline fallback)',
+            data: {
+              profileId: profile.id,
+              promptVersion: `${prompt.id}@${String(prompt.version)}`,
+              round: round + 1,
+              roundMs: Date.now() - roundStarted,
+              totalMs: Date.now() - chatStarted,
+              think: profile.think,
+            },
+          });
+          yield { type: 'done', finishReason: 'stop' };
+          return;
+        }
+      }
+
+      // After tools, reject lazy "there is information about X" summaries once.
+      if (
+        usedToolsThisTurn &&
+        !didSubstanceNudge &&
+        looksLikeVagueAnswer(assistantText) &&
+        round + 1 < maxRounds
+      ) {
+        didSubstanceNudge = true;
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({ role: 'user', content: substanceNudgeMessage() });
+        yield { type: 'status', message: 'Expanding answer…' };
+        continue;
+      }
+
+      // After ops_brief, reject cold KPI dumps once — rewrite with warmth + offer.
+      if (
+        usedToolsThisTurn &&
+        !didWarmOpsNudge &&
+        lastOpsBriefSpoken !== undefined &&
+        looksLikeColdOpsDump(assistantText) &&
+        round + 1 < maxRounds
+      ) {
+        didWarmOpsNudge = true;
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({ role: 'user', content: warmOpsBriefNudgeMessage() });
+        yield { type: 'status', message: 'Warming up the brief…' };
+        continue;
+      }
+
+      // After tools, reject long technical dumps once — rewrite as spoken prose.
+      if (
+        usedToolsThisTurn &&
+        !didConversationalNudge &&
+        looksLikeTechnicalDump(assistantText) &&
+        round + 1 < maxRounds
+      ) {
+        didConversationalNudge = true;
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({ role: 'user', content: conversationalNudgeMessage() });
+        yield { type: 'status', message: 'Refining answer…' };
+        continue;
+      }
+
+      if (holdText && assistantText) {
+        yield { type: 'text.delta', text: assistantText };
+      }
       options.store.appendAudit({
         sessionId: options.sessionId,
         actor: 'jarvis',
         category: 'model',
         summary: `Chat finished (${finishReason})`,
         data: {
-          profileId: options.profile.id,
+          profileId: profile.id,
           promptVersion: `${prompt.id}@${String(prompt.version)}`,
           round: round + 1,
           roundMs: Date.now() - roundStarted,
           totalMs: Date.now() - chatStarted,
-          think: options.profile.think,
+          think: profile.think,
         },
       });
       yield { type: 'done', finishReason };
       return;
+    }
+
+    if (holdText && assistantText) {
+      yield { type: 'text.delta', text: assistantText };
     }
 
     messages.push({
@@ -195,11 +551,12 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       const resultPromise = invokeTool({
         toolName: call.name,
         input: call.arguments,
-        project: options.project,
+        project,
         sessionId: options.sessionId,
         store: options.store,
         allowedTools,
         ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
+        ...(harness !== undefined ? { harness } : {}),
         onEvent: (ev) => {
           if (isStreamableJarvisEvent(ev)) {
             buffer.push(ev);
@@ -227,14 +584,19 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       const invoked = invokedResult!;
       const resultPayload =
         invoked.result.status === 'ok'
-          ? JSON.stringify(invoked.result.output)
+          ? await formatToolResultPayload(call.name, invoked.result.output, project, options.store)
           : JSON.stringify({
               status: invoked.result.status,
               error: invoked.result.error,
             });
+      usedToolsThisTurn = true;
+      if (call.name === 'ops_brief' && invoked.result.status === 'ok') {
+        const spoken = extractOpsBriefSpoken(invoked.result.output);
+        if (spoken) lastOpsBriefSpoken = spoken;
+      }
       messages.push({
         role: 'tool',
-        content: truncate(resultPayload, options.profile.maxContextChars),
+        content: truncate(resultPayload, profile.maxContextChars),
         toolCallId: call.id,
         name: call.name,
       });
@@ -247,6 +609,17 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     message: `Stopped after ${maxRounds} tool rounds`,
   };
   yield { type: 'done', finishReason: 'error' };
+}
+
+/** @internal exported for unit tests */
+export function extractOpsBriefSpoken(output: unknown): string | undefined {
+  if (!output || typeof output !== 'object') return undefined;
+  const outline = Reflect.get(output, 'spokenOutline');
+  if (typeof outline !== 'string') return undefined;
+  const trimmed = outline.trim();
+  if (trimmed === '') return undefined;
+  if (/^skipped unsolicited/i.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function mapProviderEvent(event: ChatEvent): StreamChatEvent | null {
@@ -275,5 +648,38 @@ function mapProviderEvent(event: ChatEvent): StreamChatEvent | null {
 
 function truncate(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  return text.slice(0, maxChars) + '\n…[truncated]';
+  return `${text.slice(0, maxChars)}\n…[truncated]`;
+}
+
+export { extractLeakedToolCalls } from './leaked-tools.js';
+
+async function formatToolResultPayload(
+  toolName: string,
+  output: unknown,
+  project: Project,
+  store: CoreStore,
+): Promise<string> {
+  if (toolName === 'brain_search' && store.brain) {
+    const stmt = store.brain.store.db.prepare('SELECT body_text AS body FROM notes WHERE id = ?');
+    return expandBrainSearchOutput(output, (id) => {
+      const row = stmt.get(id) as { body: string } | undefined;
+      return row?.body;
+    });
+  }
+  if (toolName === 'search_text') {
+    const matches = (output as { matches?: Array<{ path: string }> })?.matches ?? [];
+    const cache = new Map<string, string>();
+    for (const m of matches) {
+      if (cache.has(m.path)) continue;
+      try {
+        const abs = await resolveContainedFile(project.rootPath, m.path);
+        cache.set(m.path, await readFile(abs, 'utf8'));
+      } catch {
+        // skip unreadable / binary / out-of-sandbox
+      }
+      if (cache.size >= 2) break;
+    }
+    return expandSearchTextOutput(output, (p) => cache.get(p));
+  }
+  return JSON.stringify(output);
 }

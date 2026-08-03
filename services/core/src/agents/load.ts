@@ -36,9 +36,12 @@ function findAgentsDir(): string {
 }
 
 function parseFrontmatter(raw: string, file: string): AgentPrompt {
-  if (!raw.startsWith('---')) {
+  // Tolerate a BOM / leading blank lines (editors sometimes insert them).
+  const trimmed = raw.replace(/^\uFEFF/, '').replace(/^\s+/, '');
+  if (!trimmed.startsWith('---')) {
     throw new Error(`${file}: missing frontmatter`);
   }
+  raw = trimmed;
   const end = raw.indexOf('\n---', 3);
   if (end === -1) throw new Error(`${file}: unterminated frontmatter`);
   const header = raw.slice(3, end);
@@ -64,6 +67,7 @@ function parseFrontmatter(raw: string, file: string): AgentPrompt {
 }
 
 const cache = new Map<string, AgentPrompt>();
+let specialistContractCache: AgentPrompt | undefined;
 
 /**
  * Load an agent's system prompt from `agents/<id>/system.md`.
@@ -87,4 +91,29 @@ export function loadAgentPrompt(id: string): AgentPrompt {
   }
   cache.set(id, prompt);
   return prompt;
+}
+
+/**
+ * Shared contract for every specialist (result JSON, no fake Done, etc.).
+ * Loaded from `agents/SPECIALIST.md`.
+ */
+export function loadSpecialistContract(): AgentPrompt {
+  if (specialistContractCache) return specialistContractCache;
+  const file = path.join(findAgentsDir(), 'SPECIALIST.md');
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch {
+    throw new Error(`Missing specialist contract: ${file}`);
+  }
+  const prompt = parseFrontmatter(raw, file);
+  specialistContractCache = prompt;
+  return prompt;
+}
+
+/** Agents whose work is checked against the filesystem / mutations. */
+export const WRITER_AGENT_IDS = new Set(['spec', 'coding', 'documentation']);
+
+export function isWriterAgent(agentId: string): boolean {
+  return WRITER_AGENT_IDS.has(agentId);
 }

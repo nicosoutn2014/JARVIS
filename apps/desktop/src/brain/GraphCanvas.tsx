@@ -1,17 +1,20 @@
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Billboard, Line, OrbitControls, Text } from '@react-three/drei';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ThreeEvent } from '@react-three/fiber';
+import { forceCollide, forceRadial } from 'd3-force';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrainEdge, BrainNode } from '@jarvis/contracts';
-import type { Positions } from './useForceLayout.js';
+import type { ForceGraphMethods, NodeObject } from 'react-force-graph-2d';
+import { circleRadius } from './geometry.js';
 import type { QualitySettings } from './quality.js';
 import { useIdleRotation } from './useIdleRotation.js';
+
+// Lazy so unit tests / SSR never evaluate force-graph's `window` access.
+const ForceGraph2D = lazy(async () => {
+  const mod = await import('react-force-graph-2d');
+  return { default: mod.default };
+});
 
 export interface GraphCanvasProps {
   nodes: BrainNode[];
   edges: BrainEdge[];
-  positions: Positions;
-  layoutReady: boolean;
   quality: QualitySettings;
   selectedId: string | null;
   highlightedIds: readonly string[];
@@ -21,19 +24,17 @@ export interface GraphCanvasProps {
   resetToken: number;
 }
 
-interface SceneProps extends GraphCanvasProps {
-  autoRotate: boolean;
-  autoRotateSpeed: number;
-  onControlsStart: () => void;
-  onControlsEnd: () => void;
-}
+export { circleRadius } from './geometry.js';
 
-function GraphScene(props: SceneProps): React.JSX.Element {
+type FgNode = NodeObject<Record<string, unknown>> & BrainNode;
+type FgLink = { source: string; target: string };
+
+const SPIN_RAD_PER_SEC = 0.08;
+
+export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
   const {
     nodes,
     edges,
-    positions,
-    layoutReady,
     quality,
     selectedId,
     highlightedIds,
@@ -41,245 +42,235 @@ function GraphScene(props: SceneProps): React.JSX.Element {
     filterQuery,
     onSelect,
     resetToken,
-    autoRotate,
-    autoRotateSpeed,
-    onControlsStart,
-    onControlsEnd,
   } = props;
-  const controls = useRef<{
-    reset: () => void;
-    target: { set: (x: number, y: number, z: number) => void };
-  } | null>(null);
-  const { camera } = useThree();
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const [size, setSize] = useState({ w: 640, h: 400 });
+  const [angle, setAngle] = useState(0);
+  const angleRef = useRef(0);
+  const rotation = useIdleRotation(quality.reducedMotion);
   const highlightSet = useMemo(() => new Set(highlightedIds), [highlightedIds]);
   const retrieving = highlightSet.size > 0;
   const filter = filterQuery.trim().toLowerCase();
-  const appearRef = useRef(quality.reducedMotion ? 1 : 0);
-  const [appear, setAppear] = useState(appearRef.current);
-  const appearBucket = useRef(-1);
 
-  const neighborOfSelected = useMemo(() => {
-    const set = new Set<string>();
-    if (!selectedId) return set;
-    set.add(selectedId);
+  const labelIds = useMemo(() => {
+    if (!quality.showLabels) return new Set<string>();
+    return new Set(
+      [...nodes]
+        .sort((a, b) => b.degree - a.degree)
+        .slice(0, quality.maxVisibleLabels)
+        .map((n) => n.id),
+    );
+  }, [nodes, quality]);
+
+  const graphData = useMemo(() => {
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    const links: FgLink[] = [];
+    const maxLinks = quality.tier === 'low' ? 800 : quality.tier === 'medium' ? 2000 : 5000;
     for (const e of edges) {
-      if (e.source === selectedId && e.target) set.add(e.target);
-      if (e.target === selectedId) set.add(e.source);
+      if (!e.target || !nodeIds.has(e.source) || !nodeIds.has(e.target)) continue;
+      links.push({ source: e.source, target: e.target });
+      if (links.length >= maxLinks) break;
     }
-    return set;
-  }, [edges, selectedId]);
-
-  const revealOrder = useMemo(() => {
-    const ranked = [...nodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title));
-    const map = new Map<string, number>();
-    ranked.forEach((n, i) => map.set(n.id, i));
-    return map;
-  }, [nodes]);
+    return { nodes: nodes as FgNode[], links };
+  }, [nodes, edges, quality.tier]);
 
   useEffect(() => {
-    appearRef.current = quality.reducedMotion ? 1 : 0;
-    appearBucket.current = -1;
-    setAppear(appearRef.current);
-  }, [nodes.length, quality.reducedMotion]);
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      if (!cr) return;
+      setSize({ w: Math.max(1, Math.floor(cr.width)), h: Math.max(1, Math.floor(cr.height)) });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  useFrame((_, delta) => {
-    if (quality.reducedMotion) {
-      if (appearRef.current !== 1) {
-        appearRef.current = 1;
-        setAppear(1);
+  useEffect(() => {
+    let cancelled = false;
+    const apply = (): void => {
+      if (cancelled) return;
+      const fg = fgRef.current;
+      if (!fg) {
+        requestAnimationFrame(apply);
+        return;
       }
-      return;
-    }
-    if (!layoutReady) return;
-    if (appearRef.current >= 1) return;
-    appearRef.current = Math.min(1, appearRef.current + delta * 0.55);
-    // Bucket updates (~25/s) keep the build-up smooth without a React render per frame.
-    const bucket = Math.floor(appearRef.current * 25);
-    if (bucket !== appearBucket.current || appearRef.current >= 1) {
-      appearBucket.current = bucket;
-      setAppear(appearRef.current);
-    }
-  });
+      const R = circleRadius(nodes.length);
+      const charge = fg.d3Force('charge');
+      if (charge && typeof charge.strength === 'function') {
+        charge.strength(-45);
+        if (typeof charge.distanceMax === 'function') charge.distanceMax(R * 2.5);
+      }
+      const link = fg.d3Force('link');
+      if (link && typeof link.distance === 'function') {
+        link.distance(22).strength(0.08);
+      }
+      fg.d3Force(
+        'radial',
+        forceRadial(R).strength(0.55) as unknown as Parameters<typeof fg.d3Force>[1],
+      );
+      fg.d3Force(
+        'collide',
+        forceCollide(5).strength(0.7) as unknown as Parameters<typeof fg.d3Force>[1],
+      );
+      fg.d3ReheatSimulation();
+    };
+    apply();
+    return () => {
+      cancelled = true;
+    };
+  }, [nodes.length, graphData]);
+
+  const fitView = useCallback(() => {
+    const fg = fgRef.current;
+    if (!fg) return;
+    fg.zoomToFit(400, 48);
+  }, []);
 
   useEffect(() => {
-    controls.current?.reset();
-    camera.position.set(0, 8, 28);
-    camera.lookAt(0, 0, 0);
-  }, [resetToken, camera]);
+    angleRef.current = 0;
+    setAngle(0);
+    const t = window.setTimeout(fitView, 80);
+    return () => window.clearTimeout(t);
+  }, [resetToken, fitView]);
+
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    const t = window.setTimeout(fitView, 600);
+    return () => window.clearTimeout(t);
+  }, [nodes.length, fitView]);
 
   useEffect(() => {
     if (!focusId) return;
-    const p = positions[focusId];
-    if (!p) return;
-    camera.position.set(p[0] + 6, p[1] + 4, p[2] + 10);
-    controls.current?.target.set(p[0], p[1], p[2]);
-  }, [focusId, positions, camera]);
+    const fg = fgRef.current;
+    if (!fg) return;
+    const node = graphData.nodes.find((n) => n.id === focusId);
+    if (!node || node.x === undefined || node.y === undefined) return;
+    fg.centerAt(node.x, node.y, 600);
+    fg.zoom(3.2, 600);
+  }, [focusId, graphData.nodes]);
 
-  const labelCandidates = useMemo(() => {
-    if (!quality.showLabels) return [] as string[];
-    return [...nodes]
-      .sort((a, b) => b.degree - a.degree)
-      .slice(0, quality.maxVisibleLabels)
-      .map((n) => n.id);
-  }, [nodes, quality]);
+  useEffect(() => {
+    if (!rotation.autoRotate) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number): void => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      angleRef.current += SPIN_RAD_PER_SEC * dt;
+      setAngle(angleRef.current);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [rotation.autoRotate]);
 
-  const t = appear;
-
-  return (
-    <>
-      <ambientLight intensity={0.55} />
-      <directionalLight position={[12, 18, 10]} intensity={0.85} />
-      <OrbitControls
-        ref={controls as never}
-        enableDamping={!quality.reducedMotion}
-        dampingFactor={0.08}
-        maxDistance={80}
-        minDistance={4}
-        autoRotate={autoRotate}
-        autoRotateSpeed={autoRotateSpeed}
-        onStart={onControlsStart}
-        onEnd={onControlsEnd}
-      />
-
-      {edges.map((e, i) => {
-        if (!e.target) return null;
-        const a = positions[e.source];
-        const b = positions[e.target];
-        if (!a || !b) return null;
-        const lit = retrieving && highlightSet.has(e.source) && highlightSet.has(e.target);
-        const dim = retrieving && !lit;
-        const connected =
-          !selectedId || neighborOfSelected.has(e.source) || neighborOfSelected.has(e.target);
-        const opacity =
-          (dim || !connected ? quality.edgeOpacity * 0.2 : lit ? 0.95 : quality.edgeOpacity) * t;
-        return (
-          <Line
-            key={`${e.source}->${e.target}:${String(i)}`}
-            points={[a, b]}
-            color={lit ? '#7ee7ff' : '#1b6f8c'}
-            lineWidth={lit ? 2 : 1}
-            transparent
-            opacity={opacity}
-          />
-        );
-      })}
-
-      {nodes.map((n) => {
-        const p = positions[n.id];
-        if (!p) return null;
-        const matchesFilter =
-          filter === '' ||
-          n.title.toLowerCase().includes(filter) ||
-          n.path.toLowerCase().includes(filter) ||
-          n.tags.some((tag) => tag.toLowerCase().includes(filter));
-        if (!matchesFilter) return null;
-
-        const rank = revealOrder.get(n.id) ?? 0;
-        const stagger = quality.reducedMotion
-          ? 1
-          : Math.min(1, Math.max(0, (appear * (nodes.length + 8) - rank) / 8));
-        if (stagger <= 0.02) return null;
-
-        const isHi = highlightSet.has(n.id);
-        const isSel = selectedId === n.id;
-        const dim = retrieving && !isHi;
-        const inNeighbor = !selectedId || neighborOfSelected.has(n.id);
-        const scale = (isSel ? 1.45 : isHi ? 1.25 : 1) * (0.35 + Math.min(1.2, n.degree * 0.08));
-        const color = isHi || isSel ? '#7ee7ff' : n.status === 'orphan' ? '#6a8a9a' : '#35c6e8';
-        const opacity = (dim || !inNeighbor ? 0.18 : 1) * stagger;
-
-        return (
-          <group key={n.id} position={p}>
-            {quality.nodeGeometry === 'sphere' ? (
-              <mesh
-                scale={scale}
-                onClick={(ev: ThreeEvent<MouseEvent>) => {
-                  ev.stopPropagation();
-                  onSelect(n.id);
-                }}
-              >
-                <sphereGeometry args={[0.35, 16, 16]} />
-                <meshStandardMaterial
-                  color={color}
-                  emissive={isHi || isSel ? '#1b6f8c' : '#060d16'}
-                  emissiveIntensity={isHi || isSel ? 0.7 : 0.15}
-                  transparent
-                  opacity={opacity}
-                />
-              </mesh>
-            ) : (
-              <mesh
-                scale={scale * 0.55}
-                onClick={(ev: ThreeEvent<MouseEvent>) => {
-                  ev.stopPropagation();
-                  onSelect(n.id);
-                }}
-              >
-                <sphereGeometry args={[0.35, 8, 8]} />
-                <meshBasicMaterial color={color} transparent opacity={opacity} />
-              </mesh>
-            )}
-            {labelCandidates.includes(n.id) && (isSel || isHi || !retrieving) && (
-              <Billboard position={[0, 0.7, 0]}>
-                <Text
-                  fontSize={0.35}
-                  color="#cfeefb"
-                  anchorX="center"
-                  anchorY="middle"
-                  outlineWidth={0.02}
-                  outlineColor="#060d16"
-                >
-                  {n.title}
-                </Text>
-              </Billboard>
-            )}
-          </group>
-        );
-      })}
-    </>
+  const matchesFilter = useCallback(
+    (n: BrainNode): boolean => {
+      if (filter === '') return true;
+      return (
+        n.title.toLowerCase().includes(filter) ||
+        n.path.toLowerCase().includes(filter) ||
+        n.tags.some((tag) => tag.toLowerCase().includes(filter))
+      );
+    },
+    [filter],
   );
-}
 
-function FpsMeter({ onFps }: { onFps: (n: number) => void }): null {
-  const frames = useRef(0);
-  const last = useRef(performance.now());
-  useFrame(() => {
-    frames.current += 1;
-    const now = performance.now();
-    if (now - last.current >= 1000) {
-      onFps(frames.current);
-      frames.current = 0;
-      last.current = now;
-    }
-  });
-  return null;
-}
-
-export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
-  const [fps, setFps] = useState(0);
-  const rotation = useIdleRotation(props.quality.reducedMotion);
+  const paintNode = useCallback(
+    (node: NodeObject, ctx: CanvasRenderingContext2D, globalScale: number) => {
+      const bn = node as FgNode;
+      if (!matchesFilter(bn)) return;
+      const x = bn.x ?? 0;
+      const y = bn.y ?? 0;
+      const isHi = highlightSet.has(String(bn.id));
+      const isSel = selectedId === bn.id;
+      const dim = retrieving && !isHi;
+      const r = (isSel ? 5.5 : isHi ? 4.5 : 2.8) + Math.min(3.5, (bn.degree ?? 1) * 0.12);
+      const color = isHi || isSel ? '#7ee7ff' : bn.status === 'orphan' ? '#6a8a9a' : '#35c6e8';
+      ctx.globalAlpha = dim ? 0.2 : 1;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      if (isSel || isHi) {
+        ctx.strokeStyle = '#cfeefb';
+        ctx.lineWidth = 1.2 / globalScale;
+        ctx.stroke();
+      }
+      if (labelIds.has(String(bn.id)) && globalScale > 0.55 && (isSel || isHi || !retrieving)) {
+        const fontSize = Math.max(10, 12 / globalScale);
+        ctx.font = `${String(fontSize)}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = '#cfeefb';
+        ctx.strokeStyle = '#060d16';
+        ctx.lineWidth = 3 / globalScale;
+        ctx.strokeText(bn.title, x, y - r - 2);
+        ctx.fillText(bn.title, x, y - r - 2);
+      }
+      ctx.globalAlpha = 1;
+    },
+    [matchesFilter, highlightSet, selectedId, retrieving, labelIds],
+  );
 
   return (
-    <div className="brain-canvas-wrap" {...rotation.containerHandlers}>
-      <Canvas
-        dpr={props.quality.dpr}
-        camera={{ position: [0, 8, 28], fov: 50, near: 0.1, far: 200 }}
-        gl={{ antialias: props.quality.tier !== 'low', powerPreference: 'high-performance' }}
-        onCreated={({ gl }) => {
-          gl.setClearColor('#060d16');
-        }}
+    <div className="brain-canvas-wrap" ref={wrapRef} {...rotation.containerHandlers}>
+      <div
+        className="brain-canvas-spin"
+        style={{ transform: `rotate(${String(angle)}rad)` }}
+        onPointerDown={rotation.onControlsStart}
+        onPointerUp={rotation.onControlsEnd}
+        onPointerCancel={rotation.onControlsEnd}
       >
-        <FpsMeter onFps={setFps} />
-        <GraphScene
-          {...props}
-          autoRotate={rotation.autoRotate}
-          autoRotateSpeed={rotation.autoRotateSpeed}
-          onControlsStart={rotation.onControlsStart}
-          onControlsEnd={rotation.onControlsEnd}
-        />
-      </Canvas>
-      <div className="brain-fps" aria-hidden="true">
-        {fps > 0 ? `${String(Math.round(fps))} fps` : ''}
+        <Suspense fallback={<div className="brain-graph-loading" aria-hidden="true" />}>
+          <ForceGraph2D
+            ref={fgRef}
+            width={size.w}
+            height={size.h}
+            graphData={graphData}
+            backgroundColor="rgba(0,0,0,0)"
+            nodeId="id"
+            linkSource="source"
+            linkTarget="target"
+            warmupTicks={40}
+            cooldownTicks={quality.tier === 'low' ? 60 : 120}
+            d3AlphaDecay={0.022}
+            d3VelocityDecay={0.35}
+            enableNodeDrag={!quality.reducedMotion}
+            nodeCanvasObjectMode={() => 'replace'}
+            nodeCanvasObject={paintNode}
+            nodePointerAreaPaint={(node, color, ctx) => {
+              const bn = node as FgNode;
+              if (!matchesFilter(bn)) return;
+              const r = 4 + Math.min(3.5, (bn.degree ?? 1) * 0.12);
+              ctx.beginPath();
+              ctx.arc(bn.x ?? 0, bn.y ?? 0, r + 2, 0, Math.PI * 2);
+              ctx.fillStyle = color;
+              ctx.fill();
+            }}
+            nodeLabel={(n) => (n as FgNode).title}
+            linkColor={() =>
+              retrieving
+                ? `rgba(126, 231, 255, ${String(quality.edgeOpacity * 0.35)})`
+                : `rgba(27, 111, 140, ${String(quality.edgeOpacity)})`
+            }
+            linkWidth={0.6}
+            linkVisibility={(link) => {
+              if (!filter) return true;
+              const s = typeof link.source === 'object' ? (link.source as FgNode) : null;
+              const t = typeof link.target === 'object' ? (link.target as FgNode) : null;
+              if (!s || !t) return true;
+              return matchesFilter(s) && matchesFilter(t);
+            }}
+            onNodeClick={(node) => onSelect(String(node.id))}
+            onBackgroundClick={() => onSelect(null)}
+            onNodeDrag={rotation.onControlsStart}
+            onNodeDragEnd={rotation.onControlsEnd}
+          />
+        </Suspense>
       </div>
     </div>
   );

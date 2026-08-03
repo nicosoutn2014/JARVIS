@@ -120,7 +120,7 @@ export async function resolveContainedPath(
  * For missing paths: ensure every existing ancestor of `joined` is inside
  * `root`, and the lexical target is under `root`.
  */
-async function assertLexicalContainment(root: string, joined: string): Promise<void> {
+export async function assertLexicalContainment(root: string, joined: string): Promise<void> {
   if (!isContained(root, joined) && joined !== root) {
     throw new SandboxError('escape', 'Path escapes the project root');
   }
@@ -140,6 +140,45 @@ async function assertLexicalContainment(root: string, joined: string): Promise<v
       }
       throw new SandboxError('invalid', 'Unable to resolve path ancestors');
     }
+  }
+}
+
+/**
+ * Resolve a path that may not exist yet but must stay inside `root`.
+ * Used before `mkdir` / create-file so missing parents can be created safely.
+ * Returns an absolute path (realpath when the node exists, lexical otherwise).
+ */
+export async function resolveCreatableContainedPath(
+  root: string,
+  relativeOrNested: string,
+): Promise<string> {
+  rejectInvalidRawPath(relativeOrNested);
+  if (!path.isAbsolute(root)) {
+    throw new SandboxError('invalid', 'Project root must be absolute');
+  }
+
+  const joined = path.isAbsolute(relativeOrNested)
+    ? path.normalize(relativeOrNested)
+    : path.resolve(root, relativeOrNested);
+
+  if (!isContained(root, joined)) {
+    throw new SandboxError('escape', 'Path escapes the project root');
+  }
+
+  try {
+    const canonical = await realpath(joined);
+    assertContained(root, canonical);
+    return canonical;
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      await assertLexicalContainment(root, joined);
+      return joined;
+    }
+    if (code === 'ELOOP') {
+      throw new SandboxError('invalid', 'Symlink loop while resolving path');
+    }
+    throw new SandboxError('invalid', 'Unable to resolve path');
   }
 }
 

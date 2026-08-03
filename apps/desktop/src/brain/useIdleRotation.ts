@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /**
- * Ambient drift, not a carousel — but slow enough to look stalled is worse than
- * slightly too fast. (drei's own default is 2.0, so this stays well under it.)
+ * Ambient spin speed for the 2D graph (CSS rotate on the canvas).
+ * Kept modest so labels stay readable while the brain feels alive.
  */
 const ROTATE_SPEED = 0.5;
 /** A beat after the pointer leaves, so brushing past does not restart it instantly. */
@@ -22,7 +22,7 @@ export function shouldRotate(input: {
 }
 
 export interface IdleRotation {
-  /** Feed to OrbitControls `autoRotate`. */
+  /** Whether the 2D graph should keep spinning. */
   autoRotate: boolean;
   autoRotateSpeed: number;
   /** Spread onto the element wrapping the canvas. */
@@ -31,7 +31,7 @@ export interface IdleRotation {
     onPointerLeave: () => void;
     onWheel: () => void;
   };
-  /** Wire to OrbitControls `onStart` / `onEnd`. */
+  /** Wire to drag / pan start & end. */
   onControlsStart: () => void;
   onControlsEnd: () => void;
 }

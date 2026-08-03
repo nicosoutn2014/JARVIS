@@ -8,7 +8,8 @@ import type {
 } from '@jarvis/contracts';
 import type { ModelProvider } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
-import { loadAgentPrompt } from '../agents/load.js';
+import { isWriterAgent, loadAgentPrompt, loadSpecialistContract } from '../agents/load.js';
+import { extractLeakedToolCalls } from '../chat/leaked-tools.js';
 import { buildProjectContext } from '../chat/system-prompt.js';
 import { modelToolDefinitions } from '../chat/tool-schemas.js';
 import type { CoreStore } from '../store.js';
@@ -76,20 +77,37 @@ export async function* runAgentExecutor(
   const brief = [
     `Goal: ${options.plan.goal}`,
     options.plan.assumptions.length > 0
-      ? `Assumptions:\n${options.plan.assumptions.map((a) => `- ${a}`).join('\n')}`
+      ? `Context (follow exactly — includes reserved paths):\n${options.plan.assumptions.join('\n\n')}`
+      : '',
+    options.agent.id === 'spec'
+      ? 'Spec layout: write under specs/features/{TYPE}-{XXX}-slug/ (01–04 from _template) and update specs/features/README.md.'
       : '',
     `Success criteria:\n${options.plan.successCriteria.map((c) => `- ${c}`).join('\n')}`,
     `Plan steps:\n${options.plan.steps.map((s) => `- [${s.id}] ${s.title}`).join('\n')}`,
     'You cannot delegate to other agents. Complete this task yourself with the tools you have.',
+    'Emit tools via the native tool-call channel — never as a JSON text blob in your answer.',
+    'When finished, your LAST message must be only the SpecialistResult JSON from the shared contract.',
   ]
     .filter((s) => s !== '')
     .join('\n\n');
 
+  const contract = loadSpecialistContract();
+  const writerHint = isWriterAgent(options.agent.id)
+    ? 'Your work may be verified on disk against artifacts you claim.'
+    : 'Research/analysis agent: no filesystem post-check — your JSON status and summary are the close-out.';
+
   const messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
+    { role: 'system', content: `${contract.body}\n\n${writerHint}` },
     {
       role: 'system',
-      content: buildProjectContext(options.project.displayName, options.project.rootPath),
+      content: buildProjectContext(
+        options.project.displayName,
+        options.project.rootPath,
+        undefined,
+        undefined,
+        options.store.stats?.catalogText,
+      ),
     },
     { role: 'user', content: brief },
   ];
@@ -104,6 +122,7 @@ export async function* runAgentExecutor(
     stepsCompleted: 0,
     maxStepsHit: false,
   };
+  let lastModelError: string | undefined;
 
   const deadline = Date.now() + options.agent.timeoutMs;
   yield { type: 'status', message: `Running agent ${options.agent.id}…` };
@@ -150,6 +169,7 @@ export async function* runAgentExecutor(
       } else if (event.type === 'done') {
         finishReason = event.finishReason;
       } else if (event.type === 'error') {
+        lastModelError = `${event.code}: ${event.message}`;
         yield { type: 'error', code: event.code, message: event.message };
         if (event.code === 'cancelled') {
           evidence.cancelled = true;
@@ -159,14 +179,27 @@ export async function* runAgentExecutor(
       }
     }
 
+    // Recover tool calls that local models emit as plain JSON text (same as chat).
+    if (pendingToolCalls.length === 0) {
+      const leaked = extractLeakedToolCalls(assistantText, [...allowed]);
+      if (leaked.length > 0) {
+        pendingToolCalls.push(...leaked);
+        assistantText = '';
+        finishReason = 'tool_calls';
+      }
+    }
+
     evidence.assistantText += assistantText;
 
     if (pendingToolCalls.length === 0) {
+      if (finishReason === 'error' || lastModelError) {
+        evidence.modelError = lastModelError ?? 'model_error';
+      }
       yield {
         type: 'plan.step.completed',
         stepId,
         title: stepTitle,
-        ok: finishReason !== 'error',
+        ok: finishReason !== 'error' && !evidence.modelError,
       };
       options.store.appendAudit({
         sessionId: options.sessionId,
@@ -177,6 +210,7 @@ export async function* runAgentExecutor(
           agentId: options.agent.id,
           promptVersion: `${prompt.id}@${String(prompt.version)}`,
           step: step + 1,
+          ...(evidence.modelError !== undefined ? { modelError: evidence.modelError } : {}),
         },
       });
       return evidence;
@@ -209,6 +243,7 @@ export async function* runAgentExecutor(
         sessionId: options.sessionId,
         store: options.store,
         allowedTools: [...allowed],
+        agentId: options.agent.id,
         ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
         onEvent: (ev) => {
           if (isStreamable(ev)) {

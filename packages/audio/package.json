@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@jarvis/contracts": "workspace:*",
+    "sherpa-onnx-node": "1.12.23",
     "zod": "^4.0.0"
   },
   "devDependencies": {

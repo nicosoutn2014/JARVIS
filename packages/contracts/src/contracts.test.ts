@@ -153,6 +153,54 @@ describe('JarvisEventSchema', () => {
     expect(JarvisEventSchema.safeParse({ type: 'model.dreamed' }).success).toBe(false);
   });
 
+  it('accepts agent.delegated and agent.completed', () => {
+    expect(
+      JarvisEventSchema.parse({
+        type: 'agent.delegated',
+        agentId: 'discovery',
+        goal: 'Find auth notes',
+      }).type,
+    ).toBe('agent.delegated');
+    expect(
+      JarvisEventSchema.parse({
+        type: 'agent.completed',
+        agentId: 'discovery',
+        ok: true,
+        summary: 'Two notes on auth.',
+      }).type,
+    ).toBe('agent.completed');
+  });
+
+  it('accepts project.ready with playbook summary', () => {
+    expect(
+      JarvisEventSchema.parse({
+        type: 'project.ready',
+        projectId: uuid,
+        displayName: 'clicknchef-workspace',
+        playbook: { briefPath: 'AGENTS.md', workflowCount: 5, cache: 'hit' },
+      }).type,
+    ).toBe('project.ready');
+  });
+
+  it('accepts job.completed', () => {
+    expect(
+      JarvisEventSchema.parse({
+        type: 'job.completed',
+        job: {
+          id: uuid,
+          agentId: 'discovery',
+          goal: 'Find cancellation policy',
+          projectId: uuid,
+          status: 'done',
+          ok: true,
+          summary: '48h window',
+          createdAt: now,
+          updatedAt: now,
+        },
+      }).type,
+    ).toBe('job.completed');
+  });
+
   it('accepts voice.state and voice.transcript', () => {
     expect(JarvisEventSchema.parse({ type: 'voice.state', state: 'listening' }).type).toBe(
       'voice.state',

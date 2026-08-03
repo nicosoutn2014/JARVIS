@@ -10,6 +10,8 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/src-tauri/target/**',
       '**/coverage/**',
+      '**/vitest.config.ts',
+      '**/vitest.setup.ts',
     ],
   },
   js.configs.recommended,

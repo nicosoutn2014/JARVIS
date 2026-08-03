@@ -45,13 +45,26 @@ afterEach(() => {
 });
 
 describe('agent registry', () => {
-  it('registers jarvis plus three specialists with allowlists', () => {
+  it('registers jarvis plus specialists with allowlists', () => {
     const ids = listAgentDefinitions()
       .map((a) => a.id)
       .sort();
-    expect(ids).toEqual(['architecture', 'coding', 'documentation', 'jarvis']);
+    expect(ids).toEqual([
+      'architecture',
+      'coding',
+      'discovery',
+      'documentation',
+      'jarvis',
+      'spec',
+      'stats',
+      'web',
+    ]);
     expect(getAgentDefinition('architecture').allowedTools).not.toContain('write_patch');
     expect(getAgentDefinition('architecture').allowedTools).not.toContain('run_command');
+    expect(getAgentDefinition('jarvis').allowedTools).toContain('delegate');
+    expect(getAgentDefinition('jarvis').allowedTools).not.toContain('brain_search');
+    expect(getAgentDefinition('discovery').allowedTools).toContain('brain_search');
+    expect(getAgentDefinition('coding').allowedTools).not.toContain('delegate');
   });
 });
 

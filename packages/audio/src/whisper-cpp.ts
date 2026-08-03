@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { VoiceLanguage, VoiceProviderHealth } from '@jarvis/contracts';
@@ -90,8 +90,16 @@ export class WhisperCppSpeechToTextProvider implements SpeechToTextProvider {
   }
 }
 
-function which(bin: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+async function which(bin: string): Promise<void> {
+  if (path.isAbsolute(bin) || bin.includes('/') || bin.includes('\\')) {
+    try {
+      await access(bin, constants.X_OK);
+      return;
+    } catch {
+      throw new Error(`${bin} is not an executable file`);
+    }
+  }
+  await new Promise<void>((resolve, reject) => {
     const child = spawn('which', [bin], { stdio: 'ignore' });
     child.on('error', reject);
     child.on('close', (code) => {

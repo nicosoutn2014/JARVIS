@@ -9,10 +9,8 @@ Run one prompt per session and review the result before moving on. When a
 prompt's requirements drift from reality, update the master plan — this
 directory only gains files if prompts need to be versioned independently.
 
-Status:
+Status (see `HANDOFF.md` for the live cursor; §16 ends at Prompt 13):
 
-- ✅ Prompt 0 — Constitución del proyecto (Fase 0) — executed 2026-07-30
-- ✅ Prompt 1 — Proyecto activo y sandbox de lectura (Fase 1) — executed 2026-07-30
-- ✅ Prompt 2 — Ollama gateway y chat streaming (Fase 1) — executed 2026-07-30
-- ✅ Prompt 3 — Permission engine y escritura controlada (Fase 2) — executed 2026-07-30
-- ⬜ Prompt 4 — Harness y agentes (Fase 3)
+- ✅ Prompt 0–12 — through mobile LAN (Fase 11) — executed 2026-07-30
+- ✅ Prompt 13 — Personalidad cinematográfica (Fases 7 y 12) — executed 2026-07-30
+- Next work: Fase 12 barge-in / proactividad (not a numbered §16 prompt)

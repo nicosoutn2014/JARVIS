@@ -4,6 +4,7 @@ import type { JarvisEvent, Project, Session } from '@jarvis/contracts';
 import { ProjectSchema, SessionSchema } from '@jarvis/contracts';
 import { canonicalizeRoot, isSandboxError } from '@jarvis/project-sandbox';
 import type { CoreStore } from './store.js';
+import { rememberProjectRecent } from './project/browse.js';
 
 export interface SelectProjectResult {
   project: Project;
@@ -46,6 +47,7 @@ export async function selectProject(
   });
 
   store.setProject(project, session);
+  void rememberProjectRecent(rootPath, displayName).catch(() => undefined);
 
   const events: JarvisEvent[] = [
     { type: 'project.selected', project },

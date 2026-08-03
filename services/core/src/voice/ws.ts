@@ -4,6 +4,11 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { Server } from 'node:http';
 import type { VoiceRuntime } from './runtime.js';
 
+export interface VoiceWsOptions {
+  /** When set, upgrade is rejected unless this returns true (LAN auth). */
+  authorize?: (req: IncomingMessage) => boolean | Promise<boolean>;
+}
+
 /**
  * PCM uplink from the webview (ADR 0005). Binary frames are int16le mono;
  * JSON control messages handle hello / device changes / stop. Raw audio is
@@ -12,19 +17,30 @@ import type { VoiceRuntime } from './runtime.js';
 export function attachVoiceWebSocket(
   server: Server,
   voice: VoiceRuntime,
+  options: VoiceWsOptions = {},
 ): { close: () => Promise<void> } {
   const wss = new WebSocketServer({ noServer: true });
 
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    const host = req.headers.host ?? '127.0.0.1';
-    const url = new URL(req.url ?? '/', `http://${host}`);
-    if (url.pathname !== '/v1/voice/audio') {
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
-    });
+    void (async () => {
+      const host = req.headers.host ?? '127.0.0.1';
+      const url = new URL(req.url ?? '/', `http://${host}`);
+      if (url.pathname !== '/v1/voice/audio') {
+        socket.destroy();
+        return;
+      }
+      if (options.authorize) {
+        const ok = await options.authorize(req);
+        if (!ok) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    })();
   };
 
   server.on('upgrade', onUpgrade);
@@ -42,7 +58,6 @@ export function attachVoiceWebSocket(
       if (isBinary) {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
         if (buf.byteLength < 2 || buf.byteLength % 2 !== 0) return;
-        // Copy so Int16Array alignment is always valid (ws buffers can be odd-offset).
         const aligned = new Uint8Array(buf.byteLength);
         aligned.set(buf);
         const samples = new Int16Array(aligned.buffer);
@@ -72,6 +87,14 @@ export function attachVoiceWebSocket(
         voice.onDeviceChanged();
         return;
       }
+      if (rec['type'] === 'tts.playback.done') {
+        voice.notifyPlaybackDone();
+        return;
+      }
+      if (rec['type'] === 'tts.cancel') {
+        voice.cancelTts();
+        return;
+      }
       if (rec['type'] === 'mic_stopped') {
         voice.setMicStreaming(false);
       }
@@ -84,10 +107,9 @@ export function attachVoiceWebSocket(
   });
 
   return {
-    close: () =>
-      new Promise((resolve) => {
-        server.off('upgrade', onUpgrade);
-        wss.close(() => resolve());
-      }),
+    close: async () => {
+      server.off('upgrade', onUpgrade);
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    },
   };
 }

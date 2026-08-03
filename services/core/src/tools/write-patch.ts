@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ToolDeclaration } from '@jarvis/contracts';
 import {
   resolveContainedFile,
-  resolveContainedPath,
+  resolveCreatableContainedPath,
   toProjectRelative,
   SandboxError,
 } from '@jarvis/project-sandbox';
@@ -118,10 +118,12 @@ export const writePatchTool: RegisteredTool<
         return { path: input.path, applied: false, dryRun: true, preview };
       }
 
-      // Re-check parent directory containment at apply time.
+      // Parents may not exist yet (e.g. new specs/features/FEAT-…/). Validate
+      // lexical containment, then create the tree — do not require the parent
+      // to already exist (resolveContainedPath would throw not_found).
       const parent = path.dirname(joined);
       if (parent !== root) {
-        await resolveContainedPath(root, path.relative(root, parent) || '.');
+        await resolveCreatableContainedPath(root, path.relative(root, parent) || '.');
       }
       await mkdir(parent, { recursive: true });
       // 'wx' fails if anything exists at the path, including a symlink planted

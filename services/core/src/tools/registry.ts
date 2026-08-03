@@ -9,6 +9,7 @@ import { listFilesTool } from './list-files.js';
 import { readFileTool } from './read-file.js';
 import { searchTextTool } from './search-text.js';
 import { writePatchTool, previewWritePatch } from './write-patch.js';
+import { renamePathTool, previewRenamePath } from './rename-path.js';
 import { runCommandTool, previewRunCommand } from './run-command.js';
 import { brainQueryTool } from './brain-query.js';
 import { brainNeighborsTool } from './brain-neighbors.js';
@@ -32,7 +33,24 @@ import {
   readServiceLogsTool,
   previewStartService,
 } from './services.js';
-import type { AnyRegisteredTool, ToolInvokeResult } from './types.js';
+import { browserSessionTool, previewBrowserSession } from './browser-session.js';
+import { findProjectTool, selectProjectTool } from './project-select.js';
+import { delegateTool } from './delegate.js';
+import { cancelJobTool } from './cancel-job.js';
+import {
+  statsSnapshotTool,
+  statsCollectTool,
+  statsMarkBriefedTool,
+  statsConceptTool,
+  statsHudTool,
+} from './stats-tools.js';
+import { sessionDossierTool } from './session-dossier.js';
+import { mailInboxTool } from './mail-inbox.js';
+import { autonomyLedgerTool, sentryIssuesTool } from './autonomy-tools.js';
+import { opsBriefTool } from './ops-brief.js';
+import { mailTriageTool } from './mail-triage.js';
+import { evaluateSpecAutoApprove } from './spec-auto-approve.js';
+import type { AnyRegisteredTool, ToolHarnessRuntime, ToolInvokeResult } from './types.js';
 
 export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
   [
@@ -40,7 +58,19 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     readFileTool,
     searchTextTool,
     writePatchTool,
+    renamePathTool,
     runCommandTool,
+    statsSnapshotTool,
+    statsCollectTool,
+    statsMarkBriefedTool,
+    statsConceptTool,
+    statsHudTool,
+    mailInboxTool,
+    mailTriageTool,
+    autonomyLedgerTool,
+    sentryIssuesTool,
+    opsBriefTool,
+    sessionDossierTool,
     brainQueryTool,
     brainNeighborsTool,
     brainPathTool,
@@ -59,6 +89,11 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     startServiceTool,
     stopServiceTool,
     readServiceLogsTool,
+    browserSessionTool,
+    findProjectTool,
+    selectProjectTool,
+    delegateTool,
+    cancelJobTool,
   ].map((t) => [t.declaration.name, t]),
 );
 
@@ -122,6 +157,10 @@ export async function invokeTool(options: {
   allowedTools?: readonly string[];
   /** Fired as events are produced (needed so chat can stream permission.requested). */
   onEvent?: (event: JarvisEvent) => void;
+  /** Required for jarvis `delegate` — omitted for specialists (no recursion). */
+  harness?: ToolHarnessRuntime;
+  /** Calling agent id — used for path-scoped auto-approve (spec agent → specs/). */
+  agentId?: string;
 }): Promise<ToolInvokeResult> {
   const { toolName, input, project, sessionId, store } = options;
   const events: JarvisEvent[] = [];
@@ -217,7 +256,38 @@ export async function invokeTool(options: {
     return { call, result, events };
   }
 
-  if (evaluation.level >= 1) {
+  const specGate = evaluateSpecAutoApprove(options.agentId, toolName, parsed.data);
+  if (specGate.kind === 'deny') {
+    const result = ToolResultSchema.parse({
+      toolCallId: call.id,
+      status: 'denied',
+      error: specGate.reason,
+      durationMs: Date.now() - started,
+      truncated: false,
+    });
+    push({ type: 'tool.completed', result });
+    const audit = store.appendAudit({
+      sessionId,
+      actor: 'system',
+      category: 'security',
+      summary: `Denied ${toolName}: ${specGate.reason}`,
+      data: { toolCallId: call.id, agentId: options.agentId },
+    });
+    push({ type: 'audit.logged', entry: audit });
+    return { call, result, events };
+  }
+  const skipPermissionUi = specGate.kind === 'auto_approve';
+  if (skipPermissionUi) {
+    store.appendAudit({
+      sessionId,
+      actor: 'system',
+      category: 'permission',
+      summary: `Auto-approved ${toolName} (${specGate.reason})`,
+      data: { toolCallId: call.id, agentId: options.agentId },
+    });
+  }
+
+  if (evaluation.level >= 1 && !skipPermissionUi) {
     if (!options.permissions) {
       const result = ToolResultSchema.parse({
         toolCallId: call.id,
@@ -261,6 +331,8 @@ export async function invokeTool(options: {
         push({ type: 'audit.logged', entry: audit });
         return { call, result, events };
       }
+    } else if (toolName === 'rename_path') {
+      preview = previewRenamePath(parsed.data as { from: string; to: string });
     } else if (toolName === 'run_command') {
       const argv = (parsed.data as { argv: string[] }).argv;
       preview = await previewRunCommand(project.rootPath, argv);
@@ -286,6 +358,8 @@ export async function invokeTool(options: {
       preview = previewStartService(parsed.data, project.rootPath);
     } else if (toolName === 'stop_service') {
       preview = `stop_service ${(parsed.data as { id: string }).id}`;
+    } else if (toolName === 'browser_session') {
+      preview = previewBrowserSession(parsed.data);
     }
 
     const { request, wait } = options.permissions.createRequest({
@@ -341,7 +415,10 @@ export async function invokeTool(options: {
         sessionId,
         store,
         signal: controller.signal,
-        ...(options.onEvent !== undefined ? { onEvent: options.onEvent } : {}),
+        onEvent: (event) => {
+          push(event);
+        },
+        ...(options.harness !== undefined ? { harness: options.harness } : {}),
       }),
       new Promise<never>((_, reject) => {
         controller.signal.addEventListener('abort', () => {

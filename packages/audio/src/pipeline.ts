@@ -63,12 +63,14 @@ export class VoicePipeline {
   private lastUtterance: VoiceUtterance | undefined;
   private timings: VoiceTiming = {};
   private inFollowUp = false;
+  /** Ignore VAD speech_start until this timestamp (speaker echo after TTS). */
+  private echoGuardUntil = 0;
 
   constructor(options: VoicePipelineOptions) {
     this.wake = options.wake;
     this.vad = options.vad;
     this.stt = options.stt;
-    this.followUpMs = options.followUpMs ?? 20_000;
+    this.followUpMs = options.followUpMs ?? 45_000;
     this.sleepPhrases = options.sleepPhrases ?? DEFAULT_SLEEP;
     this.onState = options.onState;
     this.onWake = options.onWake;
@@ -144,6 +146,11 @@ export class VoicePipeline {
 
     if (this.state === 'follow_up_window') {
       this.wake.pushPcm(frame); // still allow re-wake
+      if (Date.now() < this.echoGuardUntil) {
+        // Speaker still ringing / room echo of Jarvis — do not open a turn.
+        this.vad.reset();
+        return;
+      }
       const ev = this.vad.pushPcm(frame);
       if (ev.type === 'speech_start') {
         this.clearFollowUpTimerOnly();
@@ -163,10 +170,42 @@ export class VoicePipeline {
       return;
     }
 
-    // awakening / transcribing / thinking / speaking / error: still feed wake
+    // While Jarvis is speaking, ignore mic energy (no barge-in — it was cutting
+    // TTS mid-sentence via speaker bleed / sensitive capture).
+    if (this.state === 'speaking') {
+      return;
+    }
+
+    // awakening / transcribing / thinking / error: still feed wake
     // so a fresh "Hey Jarvis" can recover, but do not open VAD.
     if (this.state === 'awakening' || this.state === 'error') {
       this.wake.pushPcm(frame);
+    }
+  }
+
+  /**
+   * Soft-wake / scheduled ops brief: hold the mic in `thinking` so residual
+   * wake audio cannot open a competing STT turn while the ritual prepares.
+   */
+  beginThinking(detail = 'ritual'): void {
+    if (!this.enabled) return;
+    this.abort?.abort();
+    this.abort = new AbortController();
+    this.clearFollowUpTimerOnly();
+    this.vad.reset();
+    this.setState('thinking', detail);
+  }
+
+  /** Leave thinking/listening into the follow-up window (ritual skipped). */
+  releaseToFollowUp(reason = 'ritual_done'): void {
+    if (!this.enabled) return;
+    if (
+      this.state === 'thinking' ||
+      this.state === 'listening' ||
+      this.state === 'transcribing' ||
+      this.state === 'speaking'
+    ) {
+      this.enterFollowUpOrSleep(reason);
     }
   }
 
@@ -189,9 +228,18 @@ export class VoicePipeline {
     this.wakeAt = Date.now();
     this.timings = { wakeMs: ev.latencyMs };
     this.onWake?.(ev);
+    // Soft-wake ritual may already own the turn (`thinking`); do not clobber it.
+    // Read via helper so TS does not keep the pre-onWake state narrowing.
+    if (this.wakeRitualOwnsTurn()) {
+      return;
+    }
     this.setState('awakening', ev.keyword);
     this.vad.reset();
     this.setState('listening');
+  }
+
+  private wakeRitualOwnsTurn(): boolean {
+    return this.state === 'thinking' || this.state === 'speaking';
   }
 
   private async handleUtterance(pcm: Int16Array, sampleRate: number): Promise<void> {
@@ -209,7 +257,7 @@ export class VoicePipeline {
       this.timings = { ...this.timings, sttMs: result.latencyMs };
 
       const text = result.text.trim();
-      if (text === '' || text === '(empty)') {
+      if (text === '' || text === '(empty)' || isNonSpeechTranscript(text)) {
         this.enterFollowUpOrSleep('empty_transcript');
         return;
       }
@@ -269,6 +317,9 @@ export class VoicePipeline {
   private enterFollowUpOrSleep(reason: string): void {
     this.vad.reset();
     this.inFollowUp = false;
+    if (reason === 'answered' || reason === 'speak_done') {
+      this.echoGuardUntil = Date.now() + 1_800;
+    }
     this.followUpUntil = Date.now() + this.followUpMs;
     this.setState('follow_up_window', reason);
     this.clearFollowUpTimerOnly();
@@ -306,8 +357,15 @@ export class VoicePipeline {
 
   /** Core calls this around TTS playback so the UI can show speaking. */
   markSpeaking(active: boolean): void {
-    if (active) this.setState('speaking');
-    else if (this.state === 'speaking') this.setState('follow_up_window', 'speak_done');
+    if (active) {
+      this.setState('speaking');
+      return;
+    }
+    if (this.state === 'speaking') {
+      // Arm echo guard before VAD opens; enterFollowUpOrSleep will refresh the timer.
+      this.echoGuardUntil = Date.now() + 1_800;
+      this.setState('follow_up_window', 'speak_done');
+    }
   }
 }
 
@@ -317,11 +375,41 @@ export function isSleepCommand(text: string, phrases: readonly string[] = DEFAUL
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return phrases.some((p) => normalized === p || normalized.includes(p));
+  return phrases.some((p) => {
+    if (normalized === p) return true;
+    // Short tokens ("sleep") must be whole words — "asleep" / "sleeping" must not match.
+    if (p.length <= 5) {
+      const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(normalized);
+    }
+    return normalized.includes(p);
+  });
 }
 
-export function languageInstruction(language: VoiceLanguage): string {
-  if (language === 'es') return 'Respond in Spanish.';
-  if (language === 'en') return 'Respond in English.';
-  return '';
+/**
+ * Whisper often emits bracketed non-speech labels for silence / noise.
+ * Treat those as empty so we stay in follow-up instead of calling the LLM.
+ */
+export function isNonSpeechTranscript(text: string): boolean {
+  const t = text.trim();
+  if (t === '') return true;
+  if (/^[\[(][^\]\n]{0,80}[\])]$/.test(t)) return true;
+  if (/^(blank_audio|silence|inaudible|music|applause|laughter)$/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Jarvis always replies in English; utterance language is ignored.
+ * Mail draft bodies follow the inbound email language (not this English rule).
+ */
+export function languageInstruction(_language: VoiceLanguage): string {
+  return (
+    'Respond entirely in English for this whole turn — including short ACKs, ' +
+    'courtesy replies, and confirmations. The user may speak Spanish; still ' +
+    'answer only in English. Never reply in Spanish. ' +
+    'Exception: when calling mail_inbox draft (or rewriting a staged reply), the ' +
+    'email body MUST stay in the same language as the original inbound message. ' +
+    'Do not translate a draft to English when applying edits unless the user ' +
+    'explicitly asks to change language.'
+  );
 }

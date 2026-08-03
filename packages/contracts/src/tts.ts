@@ -3,9 +3,10 @@ import { z } from 'zod';
 /**
  * Text-to-speech providers. `kokoro` is a local HTTP service (the default),
  * `system` is the macOS voice used as a fallback, `mock` is for tests.
- * No provider sends text off the machine — see ADR 0006.
+ * `fish` is an **explicit opt-in** cloud exception (Fish Audio); default stays
+ * local — see ADR 0006.
  */
-export const TtsProviderIdSchema = z.enum(['kokoro', 'system', 'mock']);
+export const TtsProviderIdSchema = z.enum(['kokoro', 'fish', 'system', 'mock']);
 
 /** Raw 16-bit PCM is what the audio pipeline wants; wav is useful for debugging. */
 export const TtsAudioFormatSchema = z.enum(['pcm', 'wav', 'mp3']);
@@ -14,7 +15,10 @@ export const TtsProfileSchema = z.object({
   id: z.string().min(1),
   displayName: z.string().min(1),
   provider: TtsProviderIdSchema,
-  /** Base URL of the local TTS service. Must stay loopback (see ADR 0006). */
+  /**
+   * Base URL of the TTS service. Kokoro must stay loopback (ADR 0006);
+   * Fish uses `https://api.fish.audio` when opted in via `JARVIS_TTS=fish`.
+   */
   baseUrl: z.string().min(1).default('http://127.0.0.1:8880'),
   endpoint: z.string().startsWith('/').default('/v1/audio/speech'),
   model: z.string().min(1).default('kokoro'),

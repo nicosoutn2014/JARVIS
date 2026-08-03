@@ -18,14 +18,19 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@jarvis/contracts": "workspace:*",
     "@jarvis/audio": "workspace:*",
     "@jarvis/brain-index": "workspace:*",
+    "@jarvis/browser": "workspace:*",
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/lan": "workspace:*",
     "@jarvis/memory": "workspace:*",
     "@jarvis/model-gateway": "workspace:*",
     "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",
     "@jarvis/tts": "workspace:*",
+    "imapflow": "^1.6.5",
+    "jose": "^6.2.5",
+    "mongodb": "^7.5.0",
     "ws": "^8.18.0",
     "zod": "^4.0.0"
   },

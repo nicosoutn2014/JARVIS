@@ -1,10 +1,20 @@
 import { TtsProfileSchema } from '@jarvis/contracts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createTtsProvider } from './factory.js';
+import { FishAudioProvider } from './fish.js';
 import { assertLoopbackBaseUrl } from './loopback.js';
 import { KokoroProvider } from './kokoro.js';
 import { MockTtsProvider } from './mock.js';
 import { speakRedacted, speakRedactedBySentence } from './speak.js';
-import { splitSentences, spokenLead } from './sentences.js';
+import { sanitizeForSpeech, splitSentences, spokenLead, textForSpeech } from './sentences.js';
+import { extractWavPcm16 } from './system.js';
+
+afterEach(() => {
+  delete process.env['JARVIS_TTS'];
+  delete process.env['FISH_API_KEY'];
+  delete process.env['JARVIS_FISH_REFERENCE_ID'];
+  delete process.env['JARVIS_FISH_MODEL'];
+});
 
 describe('assertLoopbackBaseUrl', () => {
   it('accepts loopback hosts', () => {
@@ -23,6 +33,98 @@ describe('splitSentences', () => {
     // Trailing fragment without punctuation stays on the last sentence.
     expect(splitSentences('Hello. World! Next')).toEqual(['Hello.', 'World! Next']);
     expect(spokenLead('One. Two. Three.')).toBe('One.');
+  });
+
+  it('does not split on file-extension dots', () => {
+    expect(splitSentences('Fix server.ts next. Then ship.')).toEqual([
+      'Fix server.ts next.',
+      'Then ship.',
+    ]);
+  });
+});
+
+describe('textForSpeech', () => {
+  it('speaks short multi-sentence conversational replies in full', () => {
+    const reply = "Hey, I'm doing well. Tell me what can I do for you today?";
+    expect(textForSpeech(reply)).toBe(reply);
+  });
+
+  it('speaks short Spanish conversational replies in full', () => {
+    const reply = 'Todo bien. Decime en qué te puedo ayudar hoy.';
+    expect(textForSpeech(reply)).toBe(reply);
+  });
+
+  it('sanitizes paths and hashes instead of reading them aloud', () => {
+    const spoken = textForSpeech(
+      'Hay un error de tipos en `apps/desktop/src/server.ts` tras el commit a1b2c3d.',
+    );
+    expect(spoken).toContain('server.ts');
+    expect(spoken).not.toContain('apps/desktop');
+    expect(spoken).not.toContain('a1b2c3d');
+  });
+
+  it('truncates long technical dumps but keeps complete sentences', () => {
+    const dump = [
+      'Two failing tests in the auth module.',
+      'Failures are in `apps/desktop/src/App.test.tsx` and `services/core/src/server.ts`.',
+      'Commit deadbeef shows the regression in the permission evaluator.',
+      'Stack traces and diffs are in the panel with the full command output.',
+      'I can patch the evaluator next if you approve the write.',
+      '',
+      '- more',
+      '- bullets',
+      '- here',
+    ].join('\n');
+    const spoken = textForSpeech(dump);
+    expect(spoken.length).toBeLessThan(sanitizeForSpeech(dump).length);
+    expect(spoken).toMatch(/failing tests|auth module/i);
+    expect(spoken).not.toContain('apps/desktop');
+    expect(spoken.split(/(?<=[.!?])\s+/).length).toBeLessThanOrEqual(4);
+  });
+
+  it('prefers an explicit Spoken lead over the preceding paragraph', () => {
+    const reply = [
+      'The MP integration service is a NestJS API on Node with MongoDB.',
+      '',
+      '**Spoken lead:** NestJS TypeScript API with the Mercado Pago SDK and MongoDB.',
+      '',
+      '**Written details**',
+      '- NestJS 11',
+      '- mercadopago ^2.8.0',
+    ].join('\n');
+    expect(textForSpeech(reply)).toBe(
+      'NestJS TypeScript API with the Mercado Pago SDK and MongoDB.',
+    );
+  });
+
+  it('speaks a full multi-sentence conversational answer with no char ceiling', () => {
+    const reply =
+      'There\'s no "CC planning" skill in this repo — the only project skills are cc-task (ClickUp) and cc-incident (Sentry/CloudWatch). ' +
+      'What you saw as "CC spec" is real but it\'s a slash command, not a skill: cc-spec is phase one of the SDD lifecycle that turns a request into the 01-04 spec and stops for your approval. ' +
+      'A "planning" skill you saw in the picker is probably Claude Code\'s built-in one, since nothing named planning exists in the workspace.';
+    const spoken = textForSpeech(reply);
+    expect(spoken).toMatch(/approval/i);
+    expect(spoken).toMatch(/workspace/i);
+    expect(spoken).toContain('Claude Code');
+  });
+
+  it('speaks substance sentences and skips orchestration meta', () => {
+    const reply = [
+      'The discovery agent got cut off mid-investigation, so let me have the coding specialist pull the facts.',
+      'Both specialists came back empty, so I will pull the facts directly from the manifests.',
+      'NestJS 11 plus TypeScript on Node 20, with MongoDB via Mongoose and the official Mercado Pago SDK.',
+      'It is containerized and deployed as an ECS service on AWS.',
+      '',
+      '• **Runtime:** Node 20',
+      '• **Database:** MongoDB via mongoose 8',
+      '• **Deploy:** ECS',
+    ].join('\n');
+    const spoken = textForSpeech(reply);
+    expect(spoken).toMatch(/NestJS 11/i);
+    expect(spoken).toMatch(/Mongoose/i);
+    expect(spoken).toMatch(/ECS/i);
+    expect(spoken).not.toMatch(/discovery agent|specialist|came back empty/i);
+    expect(spoken.endsWith('…')).toBe(false);
   });
 });
 
@@ -65,6 +167,86 @@ describe('MockTtsProvider', () => {
     expect(events.filter((t) => t === 'sentence.start')).toHaveLength(2);
     expect(events.at(-1)).toBe('done');
     expect(provider.speakCalls).toBe(2);
+  });
+});
+
+describe('createTtsProvider', () => {
+  it('defaults to Kokoro', () => {
+    expect(createTtsProvider().id).toBe('kokoro');
+  });
+
+  it('selects Fish when JARVIS_TTS=fish', () => {
+    process.env['JARVIS_TTS'] = 'fish';
+    process.env['FISH_API_KEY'] = 'test-key';
+    expect(createTtsProvider().id).toBe('fish');
+  });
+
+  it('forceMock wins over env', () => {
+    process.env['JARVIS_TTS'] = 'fish';
+    expect(createTtsProvider({ forceMock: true }).id).toBe('mock');
+  });
+});
+
+describe('FishAudioProvider', () => {
+  const fishProfile = TtsProfileSchema.parse({
+    id: 'jarvis-fish',
+    displayName: 'Fish',
+    provider: 'fish',
+    baseUrl: 'https://api.fish.audio',
+    endpoint: '/v1/tts',
+    model: 's2.1-pro-free',
+    voice: 'voice-ref-123',
+    responseFormat: 'pcm',
+    sampleRate: 24_000,
+  });
+
+  it('health fails without API key', async () => {
+    const provider = new FishAudioProvider({ apiKey: '' });
+    const health = await provider.health(fishProfile);
+    expect(health.ok).toBe(false);
+    expect(health.error).toMatch(/FISH_API_KEY/);
+  });
+
+  it('posts PCM request and streams body chunks', async () => {
+    const seen: { url: string; headers: Headers; body: unknown }[] = [];
+    const pcm = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const provider = new FishAudioProvider({
+      apiKey: 'secret-key',
+      model: 's2.1-pro-free',
+      fetch: (input, init) => {
+        seen.push({
+          url: String(input),
+          headers: new Headers(init?.headers),
+          body: JSON.parse(String(init?.body)) as unknown,
+        });
+        return Promise.resolve(
+          new Response(pcm, {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          }),
+        );
+      },
+    });
+
+    const chunks: number[] = [];
+    for await (const c of provider.speak('Hello Jarvis', fishProfile, {
+      signal: AbortSignal.timeout(1000),
+    })) {
+      chunks.push(...c.bytes);
+    }
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe('https://api.fish.audio/v1/tts');
+    expect(seen[0]!.headers.get('authorization')).toBe('Bearer secret-key');
+    expect(seen[0]!.headers.get('model')).toBe('s2.1-pro-free');
+    expect(seen[0]!.body).toMatchObject({
+      text: 'Hello Jarvis',
+      reference_id: 'voice-ref-123',
+      format: 'pcm',
+      sample_rate: 24_000,
+      latency: 'balanced',
+    });
+    expect(chunks).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });
 
@@ -264,5 +446,30 @@ describe('speakRedactedBySentence lookahead', () => {
         speakRedactedBySentence(failing, four, profile, { signal: new AbortController().signal }),
       ),
     ).rejects.toThrow(/synth_failed/);
+  });
+});
+
+describe('extractWavPcm16', () => {
+  it('reads the data chunk from a minimal WAVE', () => {
+    const pcm = new Uint8Array([0, 1, 2, 3, 4, 5]);
+    const header = new Uint8Array(44);
+    const view = new DataView(header.buffer);
+    header.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    view.setUint32(4, 36 + pcm.length, true);
+    header.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+    header.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 24_000, true);
+    view.setUint32(28, 48_000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    header.set([0x64, 0x61, 0x74, 0x61], 36); // data
+    view.setUint32(40, pcm.length, true);
+    const file = new Uint8Array(header.length + pcm.length);
+    file.set(header, 0);
+    file.set(pcm, 44);
+    expect(Array.from(extractWavPcm16(file))).toEqual(Array.from(pcm));
   });
 });

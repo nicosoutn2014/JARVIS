@@ -1,0 +1,12 @@
+{
+  "name": "@jarvis/mobile-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phone UI for Jarvis on the LAN. Served by the core at /m (Mac remains the execution host).",
+  "type": "module",
+  "scripts": {
+    "build": "node ./scripts/copy-shell.mjs",
+    "typecheck": "node -e \"process.exit(0)\"",
+    "test": "node -e \"process.exit(0)\""
+  }
+}

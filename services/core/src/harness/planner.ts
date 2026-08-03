@@ -28,10 +28,11 @@ export function createLlmPlanner(options: LlmPlannerOptions): Planner {
 {"goal":string,"assumptions":string[],"steps":[{"id":string,"title":string,"detail"?:string}],"selectedAgent":string,"requestedTools":string[],"risk":"low"|"medium"|"high","successCriteria":string[]}
 
 Rules:
-- selectedAgent must be one of: coding, architecture, documentation
+- selectedAgent must be one of: coding, architecture, documentation, discovery, stats
 - requestedTools must be a subset of that agent's allowed tools
 - steps are a user-visible timeline (3–6 short titles), not chain-of-thought
-- Prefer architecture for analysis-only, documentation for docs, coding for code changes
+- Prefer architecture for analysis-only, documentation for docs, coding for code changes,
+  discovery for brain/knowledge questions, stats for metrics/git/log counts
 - Keep risk honest: writes/commands => medium or high
 
 successCriteria must be machine-checkable. Use ONLY these forms, and include at
