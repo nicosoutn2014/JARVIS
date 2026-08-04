@@ -16,7 +16,7 @@ describe('agent registry — web specialist', () => {
 });
 
 describe('agent registry — jarvis companion tools', () => {
-  it('gives Jarvis brain + code-read tools for in-turn dig-ins', () => {
+  it('gives Jarvis read/ops toolbox for in-turn dig-ins (Phase 1)', () => {
     const jarvis = getAgentDefinition('jarvis');
     expect(jarvis.allowedTools).toEqual(
       expect.arrayContaining([
@@ -26,9 +26,18 @@ describe('agent registry — jarvis companion tools', () => {
         'search_text',
         'read_file',
         'delegate',
+        'mongo_query',
+        'stats_collect',
+        'git_status',
+        'git_diff',
+        'git_log',
+        'read_service_logs',
       ]),
     );
+    expect(jarvis.maxSteps).toBe(48);
     expect(jarvis.allowedTools).not.toContain('browser_session');
     expect(jarvis.allowedTools).not.toContain('write_patch');
+    expect(jarvis.allowedTools).not.toContain('run_command');
+    expect(getAgentDefinition('stats').allowedTools).toContain('mongo_query');
   });
 });

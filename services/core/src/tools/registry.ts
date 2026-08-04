@@ -49,6 +49,8 @@ import { mailInboxTool } from './mail-inbox.js';
 import { autonomyLedgerTool, sentryIssuesTool } from './autonomy-tools.js';
 import { opsBriefTool } from './ops-brief.js';
 import { mailTriageTool } from './mail-triage.js';
+import { mongoQueryTool } from './mongo-query.js';
+import { saveConversationTool } from './save-conversation.js';
 import { evaluateSpecAutoApprove } from './spec-auto-approve.js';
 import type { AnyRegisteredTool, ToolHarnessRuntime, ToolInvokeResult } from './types.js';
 
@@ -65,6 +67,7 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     statsMarkBriefedTool,
     statsConceptTool,
     statsHudTool,
+    mongoQueryTool,
     mailInboxTool,
     mailTriageTool,
     autonomyLedgerTool,
@@ -92,6 +95,7 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     browserSessionTool,
     findProjectTool,
     selectProjectTool,
+    saveConversationTool,
     delegateTool,
     cancelJobTool,
   ].map((t) => [t.declaration.name, t]),

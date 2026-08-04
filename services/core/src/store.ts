@@ -20,8 +20,9 @@ const MAX_AUDIT_ENTRIES = 500;
  * model's context window alongside the system prompt, retrieved content and
  * the reply, so it is capped by turns and by characters — oldest first.
  */
-const MAX_HISTORY_TURNS = 12;
-const MAX_HISTORY_CHARS = 6_000;
+/** Paired user/assistant turns kept as working memory (research checkpoints need room). */
+const MAX_HISTORY_TURNS = 16;
+const MAX_HISTORY_CHARS = 14_000;
 
 export interface CoreStore {
   project: Project | undefined;
@@ -75,6 +76,12 @@ export interface CoreStore {
   appendChatTurn(userMessage: string, assistantText: string): void;
   /** Assistant-only notice (async job completion) — no synthetic user turn. */
   appendAssistantNotice(text: string): void;
+  /**
+   * Replace working memory (e.g. resume a pinned conversation). Keeps only
+   * user/assistant text; caps at 40 messages so a saved thread can be fuller
+   * than the usual trim until the next append.
+   */
+  replaceChatHistory(messages: ChatMessage[]): void;
   clearChatHistory(): void;
   appendAudit(partial: {
     actor: AuditEntry['actor'];
@@ -313,6 +320,16 @@ export function createCoreStore(): CoreStore {
       if (trimmed === '') return;
       state.history.push({ role: 'assistant', content: trimmed });
       trimHistory();
+    },
+    replaceChatHistory(messages) {
+      const next: ChatMessage[] = [];
+      for (const m of messages) {
+        if (m.role !== 'user' && m.role !== 'assistant') continue;
+        const content = m.content.trim();
+        if (content === '') continue;
+        next.push({ role: m.role, content });
+      }
+      state.history = next.slice(-40);
     },
     clearChatHistory() {
       state.history = [];

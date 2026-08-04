@@ -49,10 +49,11 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
   const [size, setSize] = useState({ w: 640, h: 400 });
   const [angle, setAngle] = useState(0);
   const angleRef = useRef(0);
-  const rotation = useIdleRotation(quality.reducedMotion);
   const highlightSet = useMemo(() => new Set(highlightedIds), [highlightedIds]);
   const retrieving = highlightSet.size > 0;
+  const rotation = useIdleRotation(quality.reducedMotion, retrieving);
   const filter = filterQuery.trim().toLowerCase();
+  const wasRetrieving = useRef(false);
 
   const labelIds = useMemo(() => {
     if (!quality.showLabels) return new Set<string>();
@@ -65,7 +66,12 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
   }, [nodes, quality]);
 
   const graphData = useMemo(() => {
-    const nodeIds = new Set(nodes.map((n) => n.id));
+    // Retrieve focus: only show consulted nodes so they can fill the view.
+    const visibleNodes =
+      retrieving && highlightSet.size > 0
+        ? nodes.filter((n) => highlightSet.has(n.id))
+        : nodes;
+    const nodeIds = new Set(visibleNodes.map((n) => n.id));
     const links: FgLink[] = [];
     const maxLinks = quality.tier === 'low' ? 800 : quality.tier === 'medium' ? 2000 : 5000;
     for (const e of edges) {
@@ -73,8 +79,8 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
       links.push({ source: e.source, target: e.target });
       if (links.length >= maxLinks) break;
     }
-    return { nodes: nodes as FgNode[], links };
-  }, [nodes, edges, quality.tier]);
+    return { nodes: visibleNodes as FgNode[], links };
+  }, [nodes, edges, quality.tier, retrieving, highlightSet]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -97,23 +103,29 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
         requestAnimationFrame(apply);
         return;
       }
-      const R = circleRadius(nodes.length);
+      const count = graphData.nodes.length;
+      const R = circleRadius(Math.max(count, 1));
       const charge = fg.d3Force('charge');
       if (charge && typeof charge.strength === 'function') {
-        charge.strength(-45);
+        // Spread a small retrieve set so labels do not pile up.
+        charge.strength(retrieving ? -120 : -45);
         if (typeof charge.distanceMax === 'function') charge.distanceMax(R * 2.5);
       }
       const link = fg.d3Force('link');
       if (link && typeof link.distance === 'function') {
-        link.distance(22).strength(0.08);
+        link.distance(retrieving ? 48 : 22).strength(retrieving ? 0.2 : 0.08);
       }
       fg.d3Force(
         'radial',
-        forceRadial(R).strength(0.55) as unknown as Parameters<typeof fg.d3Force>[1],
+        forceRadial(retrieving ? Math.min(R, 90) : R).strength(
+          retrieving ? 0.35 : 0.55,
+        ) as unknown as Parameters<typeof fg.d3Force>[1],
       );
       fg.d3Force(
         'collide',
-        forceCollide(5).strength(0.7) as unknown as Parameters<typeof fg.d3Force>[1],
+        forceCollide(retrieving ? 14 : 5).strength(0.7) as unknown as Parameters<
+          typeof fg.d3Force
+        >[1],
       );
       fg.d3ReheatSimulation();
     };
@@ -121,39 +133,58 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [nodes.length, graphData]);
+  }, [graphData, retrieving]);
 
-  const fitView = useCallback(() => {
+  const fitView = useCallback((padding = 48, ms = 400) => {
     const fg = fgRef.current;
     if (!fg) return;
-    fg.zoomToFit(400, 48);
+    fg.zoomToFit(ms, padding);
   }, []);
 
   useEffect(() => {
     angleRef.current = 0;
     setAngle(0);
-    const t = window.setTimeout(fitView, 80);
+    const t = window.setTimeout(() => fitView(), 80);
     return () => window.clearTimeout(t);
   }, [resetToken, fitView]);
 
   useEffect(() => {
     if (nodes.length === 0) return;
-    const t = window.setTimeout(fitView, 600);
+    const t = window.setTimeout(() => fitView(), 600);
     return () => window.clearTimeout(t);
   }, [nodes.length, fitView]);
 
+  const highlightKey = highlightedIds.join('\0');
+
+  // Enter / update / leave retrieve focus: upright, zoomed, then restore.
   useEffect(() => {
-    if (!focusId) return;
+    if (retrieving) {
+      angleRef.current = 0;
+      setAngle(0);
+      wasRetrieving.current = true;
+      const t = window.setTimeout(() => fitView(72, 500), 180);
+      return () => window.clearTimeout(t);
+    }
+    if (wasRetrieving.current) {
+      wasRetrieving.current = false;
+      const t = window.setTimeout(() => fitView(48, 550), 120);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [retrieving, highlightKey, fitView]);
+
+  useEffect(() => {
+    if (!focusId || retrieving) return;
     const fg = fgRef.current;
     if (!fg) return;
     const node = graphData.nodes.find((n) => n.id === focusId);
     if (!node || node.x === undefined || node.y === undefined) return;
     fg.centerAt(node.x, node.y, 600);
     fg.zoom(3.2, 600);
-  }, [focusId, graphData.nodes]);
+  }, [focusId, graphData.nodes, retrieving]);
 
   useEffect(() => {
-    if (!rotation.autoRotate) return;
+    if (!rotation.autoRotate || retrieving) return;
     let raf = 0;
     let last = performance.now();
     const tick = (now: number): void => {
@@ -165,7 +196,7 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [rotation.autoRotate]);
+  }, [rotation.autoRotate, retrieving]);
 
   const matchesFilter = useCallback(
     (n: BrainNode): boolean => {
@@ -187,40 +218,50 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
       const y = bn.y ?? 0;
       const isHi = highlightSet.has(String(bn.id));
       const isSel = selectedId === bn.id;
-      const dim = retrieving && !isHi;
-      const r = (isSel ? 5.5 : isHi ? 4.5 : 2.8) + Math.min(3.5, (bn.degree ?? 1) * 0.12);
-      const color = isHi || isSel ? '#7ee7ff' : bn.status === 'orphan' ? '#6a8a9a' : '#35c6e8';
-      ctx.globalAlpha = dim ? 0.2 : 1;
+      const r =
+        (retrieving ? 7.5 : isSel ? 5.5 : isHi ? 4.5 : 2.8) +
+        Math.min(3.5, (bn.degree ?? 1) * 0.12);
+      const color =
+        retrieving || isHi || isSel ? '#7ee7ff' : bn.status === 'orphan' ? '#6a8a9a' : '#35c6e8';
+      ctx.globalAlpha = 1;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
-      if (isSel || isHi) {
+      if (isSel || isHi || retrieving) {
         ctx.strokeStyle = '#cfeefb';
-        ctx.lineWidth = 1.2 / globalScale;
+        ctx.lineWidth = (retrieving ? 1.6 : 1.2) / globalScale;
         ctx.stroke();
       }
-      if (labelIds.has(String(bn.id)) && globalScale > 0.55 && (isSel || isHi || !retrieving)) {
-        const fontSize = Math.max(10, 12 / globalScale);
-        ctx.font = `${String(fontSize)}px ui-sans-serif, system-ui, sans-serif`;
+      const showLabel =
+        quality.showLabels &&
+        (retrieving ||
+          ((isSel || isHi || labelIds.has(String(bn.id))) && globalScale > 0.55));
+      if (showLabel) {
+        const fontSize = Math.max(retrieving ? 12 : 10, (retrieving ? 14 : 12) / globalScale);
+        ctx.font = `600 ${String(fontSize)}px ui-sans-serif, system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillStyle = '#cfeefb';
         ctx.strokeStyle = '#060d16';
-        ctx.lineWidth = 3 / globalScale;
-        ctx.strokeText(bn.title, x, y - r - 2);
-        ctx.fillText(bn.title, x, y - r - 2);
+        ctx.lineWidth = 3.5 / globalScale;
+        ctx.strokeText(bn.title, x, y - r - 3);
+        ctx.fillText(bn.title, x, y - r - 3);
       }
-      ctx.globalAlpha = 1;
     },
-    [matchesFilter, highlightSet, selectedId, retrieving, labelIds],
+    [matchesFilter, highlightSet, selectedId, retrieving, labelIds, quality.showLabels],
   );
 
   return (
-    <div className="brain-canvas-wrap" ref={wrapRef} {...rotation.containerHandlers}>
+    <div
+      className="brain-canvas-wrap"
+      data-retrieving={retrieving ? 'true' : 'false'}
+      ref={wrapRef}
+      {...rotation.containerHandlers}
+    >
       <div
         className="brain-canvas-spin"
-        style={{ transform: `rotate(${String(angle)}rad)` }}
+        style={{ transform: retrieving ? 'none' : `rotate(${String(angle)}rad)` }}
         onPointerDown={rotation.onControlsStart}
         onPointerUp={rotation.onControlsEnd}
         onPointerCancel={rotation.onControlsEnd}
@@ -235,7 +276,7 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
             nodeId="id"
             linkSource="source"
             linkTarget="target"
-            warmupTicks={40}
+            warmupTicks={retrieving ? 20 : 40}
             cooldownTicks={quality.tier === 'low' ? 60 : 120}
             d3AlphaDecay={0.022}
             d3VelocityDecay={0.35}
@@ -245,7 +286,7 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
             nodePointerAreaPaint={(node, color, ctx) => {
               const bn = node as FgNode;
               if (!matchesFilter(bn)) return;
-              const r = 4 + Math.min(3.5, (bn.degree ?? 1) * 0.12);
+              const r = (retrieving ? 8 : 4) + Math.min(3.5, (bn.degree ?? 1) * 0.12);
               ctx.beginPath();
               ctx.arc(bn.x ?? 0, bn.y ?? 0, r + 2, 0, Math.PI * 2);
               ctx.fillStyle = color;
@@ -254,10 +295,10 @@ export function GraphCanvas(props: GraphCanvasProps): React.JSX.Element {
             nodeLabel={(n) => (n as FgNode).title}
             linkColor={() =>
               retrieving
-                ? `rgba(126, 231, 255, ${String(quality.edgeOpacity * 0.35)})`
+                ? `rgba(126, 231, 255, ${String(Math.min(1, quality.edgeOpacity + 0.25))})`
                 : `rgba(27, 111, 140, ${String(quality.edgeOpacity)})`
             }
-            linkWidth={0.6}
+            linkWidth={retrieving ? 1.2 : 0.6}
             linkVisibility={(link) => {
               if (!filter) return true;
               const s = typeof link.source === 'object' ? (link.source as FgNode) : null;

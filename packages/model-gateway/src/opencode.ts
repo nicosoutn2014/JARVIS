@@ -26,6 +26,15 @@ export const OPENCODE_ZEN_BASE_URL = 'https://opencode.ai/zen/v1';
  */
 export const DEFAULT_OPENCODE_BASE_URL = OPENCODE_GO_BASE_URL;
 
+/**
+ * Moonshot Kimi K2.* (incl. k2.7-code on OpenCode Go) rejects any temperature
+ * other than 1. Force that for matching model ids; leave other models alone.
+ */
+export function resolveOpenCodeTemperature(model: string, profileTemperature: number): number {
+  if (/kimi[-_]?k2/i.test(model)) return 1;
+  return profileTemperature;
+}
+
 interface OpenAiMessage {
   role: string;
   content?: string | null;
@@ -207,7 +216,7 @@ export class OpenCodeProvider implements ModelProvider {
       messages: toOpenAiMessages(request.messages),
       stream: true,
       stream_options: { include_usage: true },
-      temperature: profile.temperature,
+      temperature: resolveOpenCodeTemperature(profile.model, profile.temperature),
       ...(profile.supportsTools && request.tools.length > 0
         ? {
             tools: request.tools.map((t) => ({

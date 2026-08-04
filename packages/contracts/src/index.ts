@@ -17,3 +17,4 @@ export * from './mail.js';
 export * from './dossier.js';
 export * from './background-job.js';
 export * from './autonomy.js';
+export * from './conversation.js';

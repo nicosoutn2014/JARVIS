@@ -11,6 +11,8 @@ describe('App', () => {
     expect(html).toContain('Activity');
     expect(html).toContain('Run task');
     expect(html).toContain('Ask Jarvis');
+    expect(html).toContain('focus');
+    expect(html).toContain('Resize chat panel');
     expect(html).toContain('Fase 12');
     expect(html).toContain('Devices (LAN)');
     expect(html).toContain('Voice');

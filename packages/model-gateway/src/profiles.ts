@@ -35,10 +35,11 @@ export const DEFAULT_PROFILES: readonly ModelProfile[] = [
     id: 'opencode-kimi',
     displayName: 'Kimi K2.7 Code (OpenCode Go)',
     // Go subscription — Jarvis + Coding. Others on Go: kimi-k3, kimi-k2.6.
+    // Moonshot Kimi K2.* only accepts temperature=1 (400 otherwise).
     model: 'kimi-k2.7-code',
     provider: 'opencode',
     baseUrl: OPENCODE_GO_BASE_URL,
-    temperature: 0.2,
+    temperature: 1,
     maxContextChars: 48_000,
     numCtx: 32_768,
     timeoutMs: 120_000,

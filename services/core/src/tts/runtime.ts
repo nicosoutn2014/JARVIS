@@ -18,6 +18,7 @@ import {
   getTtsProfile,
   MockTtsProvider,
   speakRedactedBySentence,
+  spokenLead,
   textForSpeech,
   SystemTtsProvider,
   assertLoopbackBaseUrl,
@@ -344,9 +345,11 @@ export async function createTtsRuntime(options: CreateTtsRuntimeOptions = {}): P
     async *speak(request, speakOptions = {}) {
       const parsed = TtsSpeakRequestSchema.parse(request);
       const text =
-        speakOptions.forVoice === true || speakOptions.leadOnly === true
-          ? textForSpeech(parsed.text)
-          : parsed.text;
+        speakOptions.leadOnly === true
+          ? spokenLead(parsed.text)
+          : speakOptions.forVoice === true
+            ? textForSpeech(parsed.text)
+            : parsed.text;
       if (text.trim() === '') return;
 
       const abort = new AbortController();

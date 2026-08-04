@@ -34,6 +34,7 @@ import {
   warmOpsBriefNudgeMessage,
 } from './system-prompt.js';
 import { expandBrainSearchOutput, expandSearchTextOutput } from './enrich-tools.js';
+import { buildToolRoundCheckpoint } from './tool-checkpoint.js';
 import { modelToolDefinitions } from './tool-schemas.js';
 
 export type StreamChatEvent =
@@ -153,11 +154,12 @@ function brainTocMessage(store: CoreStore, project: Project): string | undefined
  * Model output never executes tools. Gated tools pause for user approval.
  */
 export async function* runChat(options: RunChatOptions): AsyncIterable<StreamChatEvent> {
-  // File-exploration questions chain several tool rounds (list_files →
-  // search_text → read_file …). Six was too few to reach a real answer.
-  const maxRounds = options.maxToolRounds ?? 10;
+  // File-exploration / companion dig-ins chain several tool rounds
+  // (list_files → search_text → read_file / mongo_query …). Default follows the
+  // agent budget (`maxSteps`); callers may override with `maxToolRounds`.
   const agentId = options.agentId ?? 'jarvis';
   const agent = getAgentDefinition(agentId);
+  const maxRounds = options.maxToolRounds ?? agent.maxSteps;
   const resolveProfile =
     options.resolveProfile ??
     ((id: string): ModelProfile => {
@@ -603,10 +605,20 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     }
   }
 
+  // Persist findings into working memory via streamed text (server/voice
+  // appendChatTurn). Raw tool messages are turn-local and would otherwise vanish.
+  const checkpoint = buildToolRoundCheckpoint({
+    userMessage: options.userMessage,
+    messages,
+    maxRounds,
+  });
+  yield { type: 'text.delta', text: checkpoint };
   yield {
     type: 'error',
     code: 'max_tool_rounds',
-    message: `Stopped after ${maxRounds} tool rounds`,
+    message:
+      `Stopped after ${maxRounds} tool rounds — checkpoint saved in the chat. ` +
+      `Say “continue” and I’ll keep going from those findings.`,
   };
   yield { type: 'done', finishReason: 'error' };
 }

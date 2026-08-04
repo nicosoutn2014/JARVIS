@@ -104,4 +104,48 @@ describe('runChat orchestrator', () => {
     expect(events.some((e) => e.type === 'text.delta')).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: 'done' });
   });
+
+  it('streams a findings checkpoint when the tool-round budget is exhausted', async () => {
+    const dir = await (async () => {
+      const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+      const os = await import('node:os');
+      const path = await import('node:path');
+      const { canonicalizeRoot } = await import('@jarvis/project-sandbox');
+      const d = await mkdtemp(path.join(os.tmpdir(), 'jarvis-chat-budget-'));
+      await mkdir(path.join(d, 'src'));
+      await writeFile(path.join(d, 'src', 'a.txt'), 'hello', 'utf8');
+      return canonicalizeRoot(d);
+    })();
+
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'chat-budget',
+      rootPath: dir,
+      selectedAt: new Date().toISOString(),
+    });
+    const store = createCoreStore();
+    const provider = new MockProvider();
+    const texts: string[] = [];
+    const events = [];
+    for await (const e of runChat({
+      project,
+      sessionId: project.id,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      userMessage: 'Inspect the project deeply',
+      signal: new AbortController().signal,
+      permissions: createPermissionEngine(),
+      maxToolRounds: 1,
+    })) {
+      events.push(e);
+      if (e.type === 'text.delta') texts.push(e.text);
+    }
+
+    expect(events.some((e) => e.type === 'error' && e.code === 'max_tool_rounds')).toBe(true);
+    const checkpoint = texts.join('');
+    expect(checkpoint).toMatch(/tool budget/i);
+    expect(checkpoint).toMatch(/Findings:/i);
+    expect(checkpoint).toMatch(/list_files/i);
+  });
 });

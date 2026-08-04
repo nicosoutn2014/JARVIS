@@ -23,6 +23,8 @@ import { DevicesPanel } from './devices/DevicesPanel.js';
 import { LanPairingButton } from './devices/LanPairingButton.js';
 import { ProjectBrowser } from './project/ProjectBrowser.js';
 import { ChatMarkdown } from './chat/ChatMarkdown.js';
+import { PinnedSessions, type PinnedSessionSummary } from './chat/PinnedSessions.js';
+import { useChatRailLayout } from './chat/useChatRailLayout.js';
 import { AgentRoster, type AgentInfo } from './agents/AgentRoster.js';
 import { StatsHud, useStatsHudState } from './stats/StatsHud.js';
 import { BackgroundJobsStrip } from './stats/BackgroundJobsStrip.js';
@@ -138,6 +140,9 @@ export function App(): React.JSX.Element {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [transcript, setTranscript] = useState<Array<{ role: string; content: string }>>([]);
+  const [pinnedSessions, setPinnedSessions] = useState<PinnedSessionSummary[]>([]);
+  const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
+  const chatRail = useChatRailLayout();
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
   const [jobs, setJobs] = useState<JarvisJob[]>([]);
@@ -388,6 +393,17 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
+  const refreshPinnedSessions = useCallback(async () => {
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/chat/sessions`);
+      if (!res.ok) return;
+      const body = (await res.json()) as { sessions?: PinnedSessionSummary[] };
+      setPinnedSessions(body.sessions ?? []);
+    } catch {
+      // Optional chrome
+    }
+  }, []);
+
   const cancelJob = useCallback(
     async (jobId: string) => {
       setCancellingJobId(jobId);
@@ -490,6 +506,13 @@ export function App(): React.JSX.Element {
         setAutonomyHud(ev['hud'] as AutonomyHudData);
       } else if (ev['type'] === 'autonomy.hud.clear') {
         setAutonomyHud(null);
+      } else if (ev['type'] === 'conversation.saved') {
+        void refreshPinnedSessions();
+        void refreshHistory();
+        if (typeof ev['id'] === 'string') setActivePinnedId(ev['id']);
+      } else if (ev['type'] === 'conversation.resumed') {
+        void refreshHistory();
+        if (typeof ev['id'] === 'string') setActivePinnedId(ev['id']);
       } else if (
         ev['type'] === 'stats.collect.started' ||
         ev['type'] === 'stats.collected'
@@ -537,6 +560,7 @@ export function App(): React.JSX.Element {
     },
     [
       refreshHistory,
+      refreshPinnedSessions,
       beginTtsHalo,
       endTtsHalo,
       statsHud.pushCard,
@@ -544,6 +568,10 @@ export function App(): React.JSX.Element {
       statsHud.focus,
     ],
   );
+
+  useEffect(() => {
+    void refreshPinnedSessions();
+  }, [project, refreshPinnedSessions]);
 
   const startVoice = useCallback(async () => {
     setError(null);
@@ -894,11 +922,14 @@ export function App(): React.JSX.Element {
   }, [refreshHistory]);
 
   const onAsk = useCallback(async () => {
-    if (question.trim() === '') {
+    const message = question.trim();
+    if (message === '') {
       setError('Enter a question');
       return;
     }
-    await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message: question });
+    setQuestion('');
+    setTranscript((prev) => [...prev, { role: 'user', content: message }]);
+    await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message });
     // select_project may have mounted a workspace during the turn.
     try {
       const res = await fetch(`${CORE_BASE}/v1/project`);
@@ -916,11 +947,14 @@ export function App(): React.JSX.Element {
       setError('Select a project first');
       return;
     }
-    if (question.trim() === '') {
+    const goal = question.trim();
+    if (goal === '') {
       setError('Enter a task goal');
       return;
     }
-    await runNdjsonStream(`${CORE_BASE}/v1/tasks`, { goal: question });
+    setQuestion('');
+    setTranscript((prev) => [...prev, { role: 'user', content: goal }]);
+    await runNdjsonStream(`${CORE_BASE}/v1/tasks`, { goal });
   }, [project, question, runNdjsonStream]);
 
   const onCancel = useCallback(() => {
@@ -941,7 +975,102 @@ export function App(): React.JSX.Element {
     setStatus('');
     setError(null);
     setTranscript([]);
+    setActivePinnedId(null);
   }, []);
+
+  const onSaveConversation = useCallback(async () => {
+    try {
+      const res = await fetch(`${CORE_BASE}/v1/chat/sessions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(err.error === 'empty_conversation' ? 'Nothing to save yet.' : 'Could not save conversation.');
+        return;
+      }
+      const body = (await res.json()) as {
+        session?: { id: string; title: string };
+        history?: Array<{ role: string; content: string }>;
+      };
+      if (body.history) {
+        setTranscript(
+          body.history.filter(
+            (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
+          ),
+        );
+      }
+      if (body.session) {
+        setActivePinnedId(body.session.id);
+        void speakCue(
+          `Saved and pinned as “${body.session.title}”. You can reopen it from the list anytime.`,
+        ).catch(() => undefined);
+      }
+      void refreshPinnedSessions();
+    } catch {
+      setError('Could not save conversation.');
+    }
+  }, [refreshPinnedSessions, speakCue]);
+
+  const onResumeConversation = useCallback(
+    async (id: string) => {
+      chatAbort.current?.abort();
+      setBusy(true);
+      setStatus('Catching up on that thread…');
+      setError(null);
+      try {
+        const res = await fetch(`${CORE_BASE}/v1/chat/sessions/${encodeURIComponent(id)}/resume`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          setError('Could not resume that conversation.');
+          return;
+        }
+        const body = (await res.json()) as {
+          session?: { id: string; title: string };
+          history?: Array<{ role: string; content: string }>;
+          spokenCue?: string;
+        };
+        const msgs = (body.history ?? []).filter(
+          (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
+        );
+        setTranscript(msgs);
+        setTurns(Math.floor(msgs.filter((m) => m.role === 'user').length));
+        setAnswer('');
+        setActivity([]);
+        setStatus('');
+        setActivePinnedId(body.session?.id ?? id);
+        const cue =
+          body.spokenCue ??
+          (body.session
+            ? `Let's pick up “${body.session.title}”. I've got the thread — want me to propose the next step, or will you steer?`
+            : "Let's pick up where we left off. Want me to propose the next step, or will you steer?");
+        void speakCue(cue).catch(() => undefined);
+      } catch {
+        setError('Could not resume that conversation.');
+      } finally {
+        setBusy(false);
+        setStatus('');
+      }
+    },
+    [speakCue],
+  );
+
+  const onForgetPinned = useCallback(
+    async (id: string) => {
+      try {
+        await fetch(`${CORE_BASE}/v1/chat/sessions/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+        if (activePinnedId === id) setActivePinnedId(null);
+        void refreshPinnedSessions();
+      } catch {
+        // ignore
+      }
+    },
+    [activePinnedId, refreshPinnedSessions],
+  );
 
   const onResolvePermission = useCallback(
     async (decision: PermissionDecision) => {
@@ -973,7 +1102,12 @@ export function App(): React.JSX.Element {
   );
 
   return (
-    <div className="app-shell" data-voice={voiceState}>
+    <div
+      className="app-shell"
+      data-voice={voiceState}
+      data-chat-focus={chatRail.focus ? 'true' : 'false'}
+      style={chatRail.shellStyle}
+    >
       <header className="topbar">
         <span className="brand">J.A.R.V.I.S</span>
         {project ? (
@@ -1082,12 +1216,53 @@ export function App(): React.JSX.Element {
         </div>
       </main>
 
-      <aside className="chat-rail" aria-label="Conversation">
+      {chatRail.focus && (
+        <button
+          type="button"
+          className="chat-focus-scrim"
+          aria-label="Dock chat"
+          onClick={chatRail.dock}
+        />
+      )}
+      <aside
+        className="chat-rail"
+        data-focus={chatRail.focus ? 'true' : 'false'}
+        aria-label="Conversation"
+      >
+        <div
+          className="chat-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat panel"
+          aria-valuemin={260}
+          aria-valuemax={720}
+          aria-valuenow={chatRail.width}
+          onPointerDown={chatRail.onResizePointerDown}
+        />
         <div className="chat-head">
           <span className="label">Ask Jarvis</span>
           <span className="turn-count">
             {turns === 0 ? 'new conversation' : `${turns} turn${turns === 1 ? '' : 's'} of context`}
           </span>
+          <button
+            type="button"
+            className="linkish"
+            title={chatRail.focus ? 'Dock chat to the side (Esc)' : 'Center chat for focused work'}
+            onClick={chatRail.toggleFocus}
+          >
+            {chatRail.focus ? 'dock' : 'focus'}
+          </button>
+          {transcript.length > 0 && !busy && (
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => {
+                void onSaveConversation();
+              }}
+            >
+              pin
+            </button>
+          )}
           {turns > 0 && !busy && (
             <button
               type="button"
@@ -1100,6 +1275,17 @@ export function App(): React.JSX.Element {
             </button>
           )}
         </div>
+        <PinnedSessions
+          sessions={pinnedSessions}
+          activeId={activePinnedId}
+          busy={busy}
+          onResume={(id) => {
+            void onResumeConversation(id);
+          }}
+          onForget={(id) => {
+            void onForgetPinned(id);
+          }}
+        />
         <div className="transcript" aria-live="polite">
           {transcript.length === 0 && !busy && (
             <p className="muted transcript-empty">
@@ -1111,9 +1297,18 @@ export function App(): React.JSX.Element {
               {m.role === 'assistant' ? <ChatMarkdown content={m.content} /> : m.content}
             </div>
           ))}
-          {busy && (answer || status) && (
-            <div className="msg msg-assistant streaming">
-              {answer ? <ChatMarkdown content={answer} /> : status || 'Thinking…'}
+          {busy && (
+            <div
+              className="msg msg-assistant streaming"
+              aria-live="polite"
+              aria-label={status || 'Jarvis is thinking'}
+            >
+              {answer ? <ChatMarkdown content={answer} /> : null}
+              <span className="thinking-dots" title={status || 'Thinking'}>
+                <span />
+                <span />
+                <span />
+              </span>
             </div>
           )}
         </div>
@@ -1127,7 +1322,7 @@ export function App(): React.JSX.Element {
           <input
             className="question-input"
             type="text"
-            placeholder={project ? '¿Qué hace este proyecto?' : 'Open a project / ask anything…'}
+            placeholder="Escribí un mensaje…"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             disabled={busy}

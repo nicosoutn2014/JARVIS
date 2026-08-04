@@ -44,5 +44,17 @@ export {
   BrowserSessionInputSchema,
   previewBrowserSession,
 } from './browser-session.js';
+export {
+  mongoQueryTool,
+  createMongoQueryTool,
+  MongoQueryInputSchema,
+  MongoQueryOutputSchema,
+  assertReadOnlyPipeline,
+} from './mongo-query.js';
+export {
+  saveConversationTool,
+  SaveConversationInputSchema,
+  SaveConversationOutputSchema,
+} from './save-conversation.js';
 export { invokeTool, listToolDeclarations, toolRegistry } from './registry.js';
 export type { ToolInvokeResult, ToolContext, AnyRegisteredTool } from './types.js';

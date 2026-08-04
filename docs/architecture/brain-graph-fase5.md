@@ -24,13 +24,16 @@ events — never invented paths.
 - First-time / empty warm cache: indexing pulse, then nodes arrive as the vault
   indexes.
 - While the user asks questions, `brain.node.read` events on `/v1/chat` and
-  `/v1/tasks` light the notes that were actually consulted. Highlights clear on
-  `done`. No path is animated unless the core reported it.
+  `/v1/tasks` enter **retrieve focus**: only consulted notes stay visible
+  (larger, labels always on, zoomed to fit), and idle spin pauses so labels
+  stay upright. Highlights clear on `done` → full graph + spin resume. No path
+  is animated unless the core reported it.
 
 ## Idle rotation
 
 The graph drifts slowly on its own (`useIdleRotation`) and holds still as soon as
-the cursor is over it, resuming ~0.9s after the pointer leaves.
+the cursor is over it, resuming ~0.9s after the pointer leaves. Retrieve focus
+also force-pauses rotation (`forcePause`).
 
 It pauses on pointer-enter, not only on drag: a cursor over the graph usually
 means the user is about to grab or click a node, and aiming at a moving target is

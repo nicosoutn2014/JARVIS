@@ -17,8 +17,12 @@ export function shouldRotate(input: {
   hovering: boolean;
   gesturing: boolean;
   reducedMotion: boolean;
+  /** e.g. brain retrieve focus — keep upright for readable labels. */
+  forcePause?: boolean;
 }): boolean {
-  return !input.reducedMotion && !input.hovering && !input.gesturing;
+  return (
+    !input.forcePause && !input.reducedMotion && !input.hovering && !input.gesturing
+  );
 }
 
 export interface IdleRotation {
@@ -51,10 +55,12 @@ export interface IdleRotation {
  * Honours `prefers-reduced-motion`: continuous ambient motion is exactly what
  * that setting is asking us not to do, so it never rotates at all.
  */
-export function useIdleRotation(reducedMotion: boolean): IdleRotation {
-  const [rotating, setRotating] = useState(!reducedMotion);
+export function useIdleRotation(reducedMotion: boolean, forcePause = false): IdleRotation {
+  const [rotating, setRotating] = useState(!reducedMotion && !forcePause);
   const hoveringRef = useRef(false);
   const gestureRef = useRef(false);
+  const forcePauseRef = useRef(forcePause);
+  forcePauseRef.current = forcePause;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearTimer = useCallback(() => {
@@ -71,7 +77,7 @@ export function useIdleRotation(reducedMotion: boolean): IdleRotation {
 
   const scheduleResume = useCallback(() => {
     clearTimer();
-    if (reducedMotion) return;
+    if (reducedMotion || forcePauseRef.current) return;
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       // Re-check: the pointer may have come back while we were waiting.
@@ -80,6 +86,7 @@ export function useIdleRotation(reducedMotion: boolean): IdleRotation {
           hovering: hoveringRef.current,
           gesturing: gestureRef.current,
           reducedMotion,
+          forcePause: forcePauseRef.current,
         })
       ) {
         setRotating(true);
@@ -88,22 +95,24 @@ export function useIdleRotation(reducedMotion: boolean): IdleRotation {
   }, [clearTimer, reducedMotion]);
 
   const settle = useCallback(() => {
-    if (hoveringRef.current || gestureRef.current) pause();
+    if (hoveringRef.current || gestureRef.current || forcePauseRef.current) pause();
     else scheduleResume();
   }, [pause, scheduleResume]);
 
   useEffect(() => {
-    if (reducedMotion) {
+    if (reducedMotion || forcePause) {
       clearTimer();
       setRotating(false);
+      return;
     }
-  }, [reducedMotion, clearTimer]);
+    settle();
+  }, [reducedMotion, forcePause, clearTimer, settle]);
 
   useEffect(() => clearTimer, [clearTimer]);
 
   return useMemo(
     () => ({
-      autoRotate: rotating && !reducedMotion,
+      autoRotate: rotating && !reducedMotion && !forcePause,
       autoRotateSpeed: ROTATE_SPEED,
       containerHandlers: {
         onPointerEnter: () => {
@@ -130,6 +139,6 @@ export function useIdleRotation(reducedMotion: boolean): IdleRotation {
         settle();
       },
     }),
-    [rotating, reducedMotion, pause, settle],
+    [rotating, reducedMotion, forcePause, pause, settle],
   );
 }

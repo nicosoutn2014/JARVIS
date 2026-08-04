@@ -46,9 +46,9 @@ Default TTLs: stats 2h; discovery/architecture/web 24h; spec/coding/docs 7d.
 ## Jarvis policy
 
 - **Companion first:** interactive dig-ins and follow-ups (“dale ese P0”,
-  “what was the error?”) use Jarvis tools in-turn (`sentry_issues` `get`,
-  `stats_*`, brain, mail) — do not async-`delegate` Discovery/Stats for each
-  ping-pong turn.
+  “what was the error?”, “how many chefs…?”) use Jarvis tools in-turn
+  (`sentry_issues` `get`, `stats_*`, `mongo_query`, brain, mail, git read) —
+  do not async-`delegate` Discovery/Stats for each ping-pong turn.
 - **Reuse** fresh/aging dossier or local SoT for follow-ups (“explayate…”,
   “what revenue did you quote?”).
 - **Hand off / gather** when the user wants a packaged deliverable (Spec FIX,

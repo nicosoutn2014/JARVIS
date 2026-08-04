@@ -17,6 +17,11 @@ import {
 } from '../stats/collectors/mail-read.js';
 import { resolveSmtpConfig, sendSmtpMail } from '../stats/collectors/mail-smtp.js';
 import { clearMailDraft, getMailDraft, setMailDraft } from '../mail/draft-store.js';
+import {
+  formatAvailableMailboxes,
+  pickImapAccounts,
+  sanitizeMailSearchQuery,
+} from '../mail/mailboxes.js';
 import { resolveMailSignature } from '../mail/signature.js';
 
 /** Hard cap for cinematic unread/preview HUD cards. */
@@ -25,12 +30,18 @@ const PREVIEW_SNIPPET_CAP = 480;
 
 export const MailInboxInputSchema = z.object({
   action: z.enum(['search', 'read', 'preview', 'draft', 'send', 'discard']),
-  /** Substring match on mailbox user (when multiple accounts). */
+  /**
+   * Which of our mailboxes to use. Aliases OK: support/soporte/ayuda → soporte@…,
+   * info → info@…. Do NOT put mailbox names in `query`.
+   */
   account: z.string().max(120).optional(),
   folder: z.string().min(1).max(80).default('INBOX'),
   /** Search: default false. Preview: default true (show unread). */
   unreadOnly: z.boolean().optional(),
-  /** Match subject / from / body (IMAP OR). */
+  /**
+   * Person/topic only (subject/from/body). Never “support”/“soporte”/“info” —
+   * use `account` for the mailbox. Omit to list recent mail in that mailbox.
+   */
   query: z.string().max(200).optional(),
   /** Look back this many days (search). Default 14. */
   sinceDays: z.number().int().min(0).max(90).default(14),
@@ -146,22 +157,17 @@ function draftOut(draft: MailDraft) {
 export const mailInboxDeclaration: ToolDeclaration = {
   name: 'mail_inbox',
   description:
-    'IMAP search/read + UI previews + staged reply drafts. preview={unreadOnly:true} shows up to 4 cinematic message cards (snippets) when the user asks to see unread/matching mail. search/read as before. draft={uid,body} stages a reply (does NOT send); body MUST match the inbound language. send after user confirms (“envialo”); discard clears draft. Never invent mail; never send without a staged draft.',
+    'IMAP search/read + UI previews + staged reply drafts. ' +
+    'Mailboxes: use account=support|soporte|ayuda for soporte@…, account=info for info@… ' +
+    '(English “support” maps to soporte — never put support/soporte/info in query). ' +
+    'List last N: search with account + limit, no query, unreadOnly=false. ' +
+    'Find person: account + query=name only. ' +
+    'preview={unreadOnly:true} shows ≤4 cards. draft stages reply (no send); body = inbound language; send after confirm. Never invent mail.',
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 90_000,
   maxOutputBytes: 32_000,
 };
-
-function pickAccounts(
-  accounts: ReturnType<typeof resolveImapAccounts>,
-  filter: string | undefined,
-): ReturnType<typeof resolveImapAccounts> {
-  if (!filter || !filter.trim()) return accounts;
-  const q = filter.trim().toLowerCase();
-  const hit = accounts.filter((a) => a.user.toLowerCase().includes(q));
-  return hit.length > 0 ? hit : accounts;
-}
 
 export const mailInboxTool: RegisteredTool<
   typeof MailInboxInputSchema,
@@ -202,7 +208,7 @@ export const mailInboxTool: RegisteredTool<
         port: imapPort,
         tls: imapTls,
       } = resolveImapHost(secrets, src, prefix);
-      const accounts = pickAccounts(resolveImapAccounts(secrets, prefix), staged.account);
+      const accounts = pickImapAccounts(resolveImapAccounts(secrets, prefix), staged.account);
       const account =
         accounts.find((a) => a.user === staged.account) ?? accounts[0];
       if (!imapHost || !account) {
@@ -306,17 +312,31 @@ export const mailInboxTool: RegisteredTool<
     const src = config?.sources['imap'] ?? {};
     const prefix = typeof src.envPrefix === 'string' ? src.envPrefix : 'STATS_IMAP_';
     const { host, port, tls } = resolveImapHost(secrets, src, prefix);
-    const accounts = pickAccounts(resolveImapAccounts(secrets, prefix), input.account);
+    const allConfigured = resolveImapAccounts(secrets, prefix);
+    const accounts = pickImapAccounts(allConfigured, input.account);
     const folder =
       input.folder ||
       (typeof src.folder === 'string' && src.folder ? src.folder : 'INBOX');
+    const searchQuery = sanitizeMailSearchQuery(input.query);
 
-    if (!host || accounts.length === 0) {
+    if (!host || allConfigured.length === 0) {
       return MailInboxOutputSchema.parse({
         ok: false,
         action: input.action,
         messages: [],
         error: 'imap_unconfigured: set STATS_IMAP_HOST and USER/PASS (or ACCOUNTS JSON)',
+      });
+    }
+
+    if (accounts.length === 0) {
+      return MailInboxOutputSchema.parse({
+        ok: false,
+        action: input.action,
+        messages: [],
+        error:
+          `unknown_mailbox: no match for “${input.account?.trim() ?? ''}”. ` +
+          `Available: ${formatAvailableMailboxes(allConfigured)}. ` +
+          `Use account=support|soporte or account=info (aliases OK).`,
       });
     }
 
@@ -337,7 +357,7 @@ export const mailInboxTool: RegisteredTool<
             account,
             folder,
             unreadOnly,
-            ...(input.query ? { query: input.query } : {}),
+            ...(searchQuery ? { query: searchQuery } : {}),
             ...(since ? { since } : {}),
             limit: input.limit,
             signal: ctx.signal,
@@ -371,7 +391,7 @@ export const mailInboxTool: RegisteredTool<
             account,
             folder,
             unreadOnly,
-            ...(input.query ? { query: input.query } : {}),
+            ...(searchQuery ? { query: searchQuery } : {}),
             ...(since ? { since } : {}),
             limit: searchLimit,
             signal: ctx.signal,

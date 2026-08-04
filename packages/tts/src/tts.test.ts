@@ -6,7 +6,13 @@ import { assertLoopbackBaseUrl } from './loopback.js';
 import { KokoroProvider } from './kokoro.js';
 import { MockTtsProvider } from './mock.js';
 import { speakRedacted, speakRedactedBySentence } from './speak.js';
-import { sanitizeForSpeech, splitSentences, spokenLead, textForSpeech } from './sentences.js';
+import {
+  sanitizeForSpeech,
+  splitOversizedSentence,
+  splitSentences,
+  spokenLead,
+  textForSpeech,
+} from './sentences.js';
 import { extractWavPcm16 } from './system.js';
 
 afterEach(() => {
@@ -63,7 +69,7 @@ describe('textForSpeech', () => {
     expect(spoken).not.toContain('a1b2c3d');
   });
 
-  it('truncates long technical dumps but keeps complete sentences', () => {
+  it('speaks long replies in full (no 900-char / 4-sentence dump cut)', () => {
     const dump = [
       'Two failing tests in the auth module.',
       'Failures are in `apps/desktop/src/App.test.tsx` and `services/core/src/server.ts`.',
@@ -76,25 +82,49 @@ describe('textForSpeech', () => {
       '- here',
     ].join('\n');
     const spoken = textForSpeech(dump);
-    expect(spoken.length).toBeLessThan(sanitizeForSpeech(dump).length);
     expect(spoken).toMatch(/failing tests|auth module/i);
+    expect(spoken).toMatch(/patch the evaluator/i);
+    expect(spoken).toMatch(/more/);
     expect(spoken).not.toContain('apps/desktop');
-    expect(spoken.split(/(?<=[.!?])\s+/).length).toBeLessThanOrEqual(4);
+    expect(spoken.split(/(?<=[.!?])\s+/).length).toBeGreaterThan(4);
   });
 
-  it('prefers an explicit Spoken lead over the preceding paragraph', () => {
+  it('drops Written details tails but keeps the full spoken prose before them', () => {
     const reply = [
       'The MP integration service is a NestJS API on Node with MongoDB.',
-      '',
-      '**Spoken lead:** NestJS TypeScript API with the Mercado Pago SDK and MongoDB.',
+      'It uses the Mercado Pago SDK.',
       '',
       '**Written details**',
       '- NestJS 11',
       '- mercadopago ^2.8.0',
     ].join('\n');
-    expect(textForSpeech(reply)).toBe(
-      'NestJS TypeScript API with the Mercado Pago SDK and MongoDB.',
-    );
+    const spoken = textForSpeech(reply);
+    expect(spoken).toMatch(/NestJS API/i);
+    expect(spoken).toMatch(/Mercado Pago SDK/i);
+    expect(spoken).not.toMatch(/mercadopago \^/);
+  });
+
+  it('does not cut a long conversational strategy answer mid-way', () => {
+    const reply =
+      'Given where we are — 70 approved chefs but only one booking this week — the next chefs should come from converting the pipeline we already paid to acquire, not just more top-of-funnel ads. ' +
+      'I’d focus on three levers: first, rescue stalled signups — anyone who started a cook profile but never finished background check, documents, or MercadoPago connection. ' +
+      'We already have the email reminder rails from FEAT-014 and the GoHighLevel phone webhook from FEAT-095, so the play is to tighten the sequence and maybe add a human nudge for high-intent ones. ' +
+      'Second, turn current chefs into recruiters — a referral reward when the invited chef completes their first paid booking is usually the cheapest supply growth in a two-sided marketplace. ' +
+      'Third, make the earnings story visible — shareable profile links and the public preview let chefs market themselves. ' +
+      'Want me to pull the actual funnel numbers so we can size the rescue opportunity?';
+    expect(reply.length).toBeGreaterThan(900);
+    const spoken = textForSpeech(reply);
+    expect(spoken).toMatch(/two-sided marketplace/i);
+    expect(spoken).toMatch(/funnel numbers/i);
+    expect(spoken).toMatch(/top-of-funnel/i);
+  });
+
+  it('splits oversized sentences for provider chunking', () => {
+    const long = `${'word '.repeat(600)}.`;
+    const parts = splitOversizedSentence(long, 200);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((p) => p.length <= 200)).toBe(true);
+    expect(parts.join(' ').replace(/\s+/g, ' ').trim()).toBe(long.replace(/\s+/g, ' ').trim());
   });
 
   it('speaks a full multi-sentence conversational answer with no char ceiling', () => {

@@ -1,7 +1,7 @@
 import type { TtsProfile } from '@jarvis/contracts';
 import type { AudioChunk, SpeakOptions, TTSProvider } from './provider.js';
 import { redactForSpeech } from './redact.js';
-import { splitSentences } from './sentences.js';
+import { splitOversizedSentence, splitSentences } from './sentences.js';
 
 export interface SpeakResult {
   redacted: boolean;
@@ -104,7 +104,9 @@ export async function* speakRedactedBySentence(
   options: SpeakOptions,
 ): AsyncIterable<SentenceSpeakEvent> {
   const { text: safe, count, rules } = redactForSpeech(text);
-  const sentences = splitSentences(safe);
+  // Sentence chunks in order; oversized sentences are split further so Fish/Kokoro
+  // stay under a comfortable per-request size. Playback order is preserved.
+  const sentences = splitSentences(safe).flatMap((s) => splitOversizedSentence(s));
   const redacted = count > 0;
   if (sentences.length === 0) {
     yield {

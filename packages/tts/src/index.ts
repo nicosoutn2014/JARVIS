@@ -15,8 +15,10 @@ export { speakRedacted, speakRedactedBySentence } from './speak.js';
 export type { SpeakResult, SentenceSpeakEvent } from './speak.js';
 export {
   splitSentences,
+  splitOversizedSentence,
   spokenLead,
   sanitizeForSpeech,
   textForSpeech,
+  MAX_TTS_CHUNK_CHARS,
 } from './sentences.js';
 export type { TextForSpeechLimits } from './sentences.js';

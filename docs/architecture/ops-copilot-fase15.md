@@ -47,6 +47,14 @@ Tool: `sentry_issues` on Jarvis and Stats. Dig into a named shortId with
 Follow-ups on the same issue stay companion (Jarvis tools) until the user asks
 for a Spec/FIX handoff. Aggregate board counts still come from `collectSentry`.
 
+## Mongo dig-ins (companion)
+
+Board bookings/revenue still come from the fixed Mongo collector. Ad-hoc
+questions (e.g. chef counts with a filter) use **`mongo_query`** on Jarvis and
+Stats — read-only `count` / `find` / `aggregate` against the same
+`CLICKNCHEF_MONGO_URI` (or `sources.mongo.env`). No MCP. See
+[jarvis-full-companion.md](../proposals/jarvis-full-companion.md).
+
 Issue queries always scope to **`environment:production`** (override via
 `sources.sentry.environment` in `.jarvis/stats.json`). Development is ignored.
 

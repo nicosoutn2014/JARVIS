@@ -26,4 +26,8 @@ describe('shouldRotate', () => {
     expect(shouldRotate({ ...base, reducedMotion: true })).toBe(false);
     expect(shouldRotate({ hovering: true, gesturing: true, reducedMotion: true })).toBe(false);
   });
+
+  it('holds still during retrieve focus (forcePause)', () => {
+    expect(shouldRotate({ ...base, forcePause: true })).toBe(false);
+  });
 });

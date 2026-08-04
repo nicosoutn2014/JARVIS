@@ -135,6 +135,15 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       },
     },
   },
+  save_conversation: {
+    type: 'object',
+    properties: {
+      title: {
+        type: 'string',
+        description: 'Optional short title for the pinned session (defaults to first user line)',
+      },
+    },
+  },
   stats_snapshot: {
     type: 'object',
     properties: {
@@ -159,6 +168,40 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
   stats_collect: {
     type: 'object',
     properties: {},
+  },
+  mongo_query: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['count', 'find', 'aggregate'],
+        description: 'Read-only Mongo dig-in (never writes)',
+      },
+      collection: {
+        type: 'string',
+        description: 'Collection name (e.g. chefs, bookings)',
+      },
+      filter: {
+        type: 'object',
+        description: 'Mongo filter for count/find',
+        additionalProperties: true,
+      },
+      projection: {
+        type: 'object',
+        description: 'Optional find projection',
+        additionalProperties: true,
+      },
+      pipeline: {
+        type: 'array',
+        description: 'Aggregation pipeline (aggregate only; no $out/$merge)',
+        items: { type: 'object', additionalProperties: true },
+      },
+      limit: {
+        type: 'number',
+        description: 'Max docs for find/aggregate (default 20, max 50)',
+      },
+    },
+    required: ['action', 'collection'],
   },
   stats_mark_briefed: {
     type: 'object',
@@ -215,7 +258,8 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       },
       account: {
         type: 'string',
-        description: 'Optional mailbox user substring when multiple IMAP accounts',
+        description:
+          'Our mailbox: support|soporte|ayuda → soporte@…; info → info@…. English “support” is soporte — never put mailbox names in query',
       },
       folder: { type: 'string', description: 'IMAP folder (default INBOX)' },
       unreadOnly: {
@@ -224,7 +268,8 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       },
       query: {
         type: 'string',
-        description: 'Match subject / from / body',
+        description:
+          'Person or topic only (subject/from/body). Omit to list recent mail. Do not pass support/soporte/info here',
       },
       sinceDays: {
         type: 'number',

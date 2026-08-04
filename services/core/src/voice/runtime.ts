@@ -474,8 +474,8 @@ async function thinkAndSpeak(args: {
   let pcmBytes = 0;
   let sampleRate = 24_000;
   try {
-    // Voice channel: textForSpeech keeps short multi-sentence chat intact and
-    // only truncates long / technically dense replies (paths, SHAs, dumps).
+    // Voice channel: textForSpeech sanitizes but never truncates length; TTS
+    // synthesizes sentence chunks in order (Fish/Kokoro) via the speak queue.
     for await (const ev of tts.speak(
       { text: answer },
       { signal: new AbortController().signal, forVoice: true },

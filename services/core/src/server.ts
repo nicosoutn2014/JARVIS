@@ -1215,6 +1215,137 @@ async function handleRequest(
       }
     }
 
+    if (pathOnly === '/v1/chat/sessions') {
+      const {
+        saveCurrentConversation,
+        listPinnedConversations,
+      } = await import('./conversations/store.js');
+      if (req.method === 'GET') {
+        const sessions = await listPinnedConversations(store.project);
+        sendJson(res, 200, { sessions });
+        return;
+      }
+      if (req.method === 'POST') {
+        store.ensureSession();
+        const body = (await readJsonBody(req).catch(() => ({}))) as { title?: unknown };
+        let title = typeof body?.title === 'string' ? body.title.trim() : '';
+        try {
+          if (title === '') {
+            const { summarizeConversationTitle } = await import(
+              './conversations/title-summarize.js'
+            );
+            title = await summarizeConversationTitle({
+              provider: model.provider,
+              profile: model.profile,
+              messages: store.chatHistory(),
+            });
+          }
+          const saved = await saveCurrentConversation({
+            project: store.project,
+            messages: store.chatHistory(),
+            ...(store.session?.id !== undefined ? { sessionId: store.session.id } : {}),
+            title,
+          });
+          const notice = `Saved and pinned as “${saved.title}”. You can reopen it from the list anytime.`;
+          store.appendAssistantNotice(notice);
+          store.emitEvent({
+            type: 'conversation.saved',
+            id: saved.id,
+            title: saved.title,
+          });
+          const audit = store.appendAudit({
+            sessionId: store.session!.id,
+            actor: 'user',
+            category: 'session',
+            summary: `Pinned conversation: ${saved.title}`,
+            data: { id: saved.id },
+          });
+          sendJson(res, 200, {
+            session: saved,
+            history: store.chatHistory(),
+            events: [
+              { type: 'conversation.saved', id: saved.id, title: saved.title },
+              { type: 'audit.logged', entry: audit },
+            ],
+          });
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : 'save_failed';
+          sendJson(res, message === 'empty_conversation' ? 400 : 500, { error: message });
+        }
+        return;
+      }
+    }
+
+    {
+      const resumeMatch = pathOnly.match(/^\/v1\/chat\/sessions\/([^/]+)\/resume$/);
+      if (req.method === 'POST' && resumeMatch) {
+        const id = decodeURIComponent(resumeMatch[1]!);
+        const { getConversation } = await import('./conversations/store.js');
+        const saved = await getConversation(store.project, id);
+        if (!saved) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        store.ensureSession();
+        store.replaceChatHistory(saved.messages);
+        const {
+          narrateResumeSpeech,
+          fallbackResumeSpeech,
+        } = await import('./conversations/resume-narrate.js');
+        let ready: string;
+        try {
+          ready = await narrateResumeSpeech({
+            provider: model.provider,
+            profile: model.profile,
+            title: saved.title,
+            messages: saved.messages,
+          });
+          if (ready.trim() === '') {
+            ready = fallbackResumeSpeech({
+              title: saved.title,
+              messages: saved.messages,
+            });
+          }
+        } catch {
+          ready = fallbackResumeSpeech({
+            title: saved.title,
+            messages: saved.messages,
+          });
+        }
+        store.appendAssistantNotice(ready);
+        store.emitEvent({
+          type: 'conversation.resumed',
+          id: saved.id,
+          title: saved.title,
+        });
+        store.appendAudit({
+          sessionId: store.session!.id,
+          actor: 'user',
+          category: 'session',
+          summary: `Resumed conversation: ${saved.title}`,
+          data: { id: saved.id },
+        });
+        sendJson(res, 200, {
+          session: { id: saved.id, title: saved.title },
+          history: store.chatHistory(),
+          spokenCue: ready,
+        });
+        return;
+      }
+      const deleteMatch = pathOnly.match(/^\/v1\/chat\/sessions\/([^/]+)$/);
+      if (req.method === 'DELETE' && deleteMatch) {
+        const id = decodeURIComponent(deleteMatch[1]!);
+        const { deleteConversation } = await import('./conversations/store.js');
+        const ok = await deleteConversation(store.project, id);
+        if (!ok) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, id });
+        return;
+      }
+    }
+
     if (req.method === 'GET' && pathOnly === '/v1/audit') {
       sendJson(res, 200, { entries: store.recentAudit() });
       return;

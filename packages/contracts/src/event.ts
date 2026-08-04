@@ -150,6 +150,16 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('mail.preview.clear') }),
   z.object({ type: z.literal('autonomy.hud'), hud: AutonomyHudSchema }),
   z.object({ type: z.literal('autonomy.hud.clear') }),
+  z.object({
+    type: z.literal('conversation.saved'),
+    id: z.string().uuid(),
+    title: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('conversation.resumed'),
+    id: z.string().uuid(),
+    title: z.string().min(1),
+  }),
 ]);
 
 export type JarvisEvent = z.infer<typeof JarvisEventSchema>;

@@ -67,12 +67,22 @@ describe('getProfile', () => {
     const kimi = getProfile('opencode-kimi');
     expect(kimi.provider).toBe('opencode');
     expect(kimi.model).toBe('kimi-k2.7-code');
+    expect(kimi.temperature).toBe(1);
     expect(kimi.supportsTools).toBe(true);
     expect(getProfile('opencode-deepseek').provider).toBe('opencode');
     expect(getProfile('opencode-deepseek-free').model).toBe('deepseek-v4-flash-free');
     expect(getProfile('opencode-deepseek-free').baseUrl).toMatch(/\/zen\/v1$/);
     expect(getProfile('opencode-kimi').baseUrl).toMatch(/\/zen\/go\/v1$/);
     expect(getProfile('jarvis-fast').provider).toBe('ollama');
+  });
+});
+
+describe('resolveOpenCodeTemperature', () => {
+  it('forces temperature 1 for Kimi K2 models', async () => {
+    const { resolveOpenCodeTemperature } = await import('./opencode.js');
+    expect(resolveOpenCodeTemperature('kimi-k2.7-code', 0.2)).toBe(1);
+    expect(resolveOpenCodeTemperature('kimi-k2.6', 0.5)).toBe(1);
+    expect(resolveOpenCodeTemperature('deepseek-v4-flash', 0.2)).toBe(0.2);
   });
 });
 

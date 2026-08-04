@@ -66,18 +66,18 @@ describe('working memory', () => {
     const store = createCoreStore();
     for (let i = 0; i < 40; i++) store.appendChatTurn(`q${String(i)}`, `a${String(i)}`);
     const history = store.chatHistory();
-    expect(history.length).toBeLessThanOrEqual(24);
+    expect(history.length).toBeLessThanOrEqual(32);
     // The most recent turn survives.
     expect(history.at(-1)?.content).toBe('a39');
   });
 
   it('bounds history by characters, dropping whole turns', () => {
     const store = createCoreStore();
-    const big = 'x'.repeat(2_000);
-    for (let i = 0; i < 6; i++) store.appendChatTurn(big, big);
+    const big = 'x'.repeat(3_000);
+    for (let i = 0; i < 8; i++) store.appendChatTurn(big, big);
     const history = store.chatHistory();
     const chars = history.reduce((sum, m) => sum + m.content.length, 0);
-    expect(chars).toBeLessThanOrEqual(6_000);
+    expect(chars).toBeLessThanOrEqual(14_000);
     // Roles stay paired after trimming.
     expect(history.length % 2).toBe(0);
     expect(history[0]?.role).toBe('user');

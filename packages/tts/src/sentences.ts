@@ -1,10 +1,9 @@
 /**
- * Split spoken text into sentence-sized chunks for Kokoro.
+ * Split spoken text into sentence-sized chunks for TTS providers.
  *
- * ADR 0006: Kokoro's `stream: true` does not deliver incremental audio — the
- * whole body arrives at the end. Issuing one request per sentence cuts time to
- * first audio roughly in half and lets playback of sentence N cover synthesis
- * of N+1.
+ * ADR 0006 (Kokoro) and Fish Audio both benefit from one request per sentence:
+ * earlier audio plays while later sentences synthesize, and long replies stay
+ * under provider comfort limits (~2.5k chars/request for Fish sync).
  */
 export function splitSentences(text: string): string[] {
   const cleaned = text.replace(/\s+/g, ' ').trim();
@@ -52,6 +51,9 @@ const PATH_LIKE = /\b(?:\.\/|[\w.-]+\/)+[\w.-]+\b/g;
 const COMMIT_LIKE = /\b[0-9a-f]{7,40}\b/gi;
 const INLINE_CODE = /`([^`]+)`/g;
 
+/** Soft cap per TTS request — Fish recommends async above ~2500; we stay under via sentences. */
+export const MAX_TTS_CHUNK_CHARS = 2_000;
+
 function basenameToken(token: string): string {
   const trimmed = token.trim();
   if (trimmed === '') return '';
@@ -86,31 +88,20 @@ export function sanitizeForSpeech(text: string): string {
 
 export interface TextForSpeechLimits {
   /**
-   * Only used when the reply is a technical dump. Conversational replies are
-   * spoken in full — there is no low char ceiling on normal answers.
+   * @deprecated Ignored — voice always speaks the full sanitized answer.
+   * Kept so call sites that still pass it do not break.
    */
   maxDumpSentences?: number;
 }
 
-/** Prefer an explicit spoken-lead line when the model labels one. */
-function extractExplicitSpokenLead(text: string): string | undefined {
-  // Models often emit `**Spoken lead:** …` — allow optional bold markers on either side of the colon.
-  const labeled = text.match(
-    /\*{0,2}\s*(?:Spoken\s*lead|Respuesta\s*hablada|Para\s*voz|Spoken)\s*:?\s*\*{0,2}\s*(.+?)(?:\n|$)/i,
-  );
-  const line = labeled?.[1]?.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '').trim();
-  return line && line.length > 0 ? line : undefined;
-}
-
-/** Drop dump sections / bullet lists the model adds for the UI only. */
+/** Drop dump sections the model adds for the UI only (after a spoken answer). */
 function stripWrittenSections(text: string): string {
-  let t = text.replace(
-    /(?:\*\*)?(?:Written\s*details|Detalle\s*escrito|Details|Stack for)(?:\*\*)?\s*:?[\s\S]*$/i,
-    ' ',
-  );
-  // Cut at the first bullet/list block (UI detail).
-  t = t.replace(/\n\s*(?:[-*+•‣∙]|\d+\.)\s+[\s\S]*$/, ' ');
-  return t.trim();
+  return text
+    .replace(
+      /(?:\*\*)?(?:Written\s*details|Detalle\s*escrito|Details|Stack for)(?:\*\*)?\s*:?[\s\S]*$/i,
+      ' ',
+    )
+    .trim();
 }
 
 /** Orchestration meta the user should not hear ("discovery got cut off…"). */
@@ -120,31 +111,43 @@ function isMetaSentence(sentence: string): boolean {
   );
 }
 
-/** True when the raw reply still looks like a report, not spoken prose. */
-function looksLikeDump(text: string): boolean {
-  const lines = text.split('\n').filter((l) => l.trim() !== '');
-  const bullets = lines.filter((l) => /^\s*(?:[-*+•‣∙]|\d+\.)\s+/.test(l)).length;
-  if (bullets >= 3) return true;
-  if (text.length >= 900) return true;
-  if (/\bpackage\.json\b|\bDockerfile\b/i.test(text) && text.length >= 500) return true;
-  return false;
+/**
+ * Split an oversized sentence on commas / semicolons / dashes so each TTS
+ * request stays under {@link MAX_TTS_CHUNK_CHARS}. Order is preserved.
+ */
+export function splitOversizedSentence(sentence: string, maxChars = MAX_TTS_CHUNK_CHARS): string[] {
+  const s = sentence.trim();
+  if (s.length <= maxChars) return s === '' ? [] : [s];
+
+  const parts: string[] = [];
+  let rest = s;
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars);
+    const breakAt = Math.max(
+      window.lastIndexOf('; '),
+      window.lastIndexOf(', '),
+      window.lastIndexOf(' — '),
+      window.lastIndexOf(' - '),
+      window.lastIndexOf(' '),
+    );
+    const cut = breakAt > maxChars * 0.4 ? breakAt + 1 : maxChars;
+    const chunk = rest.slice(0, cut).trim();
+    if (chunk !== '') parts.push(chunk);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest !== '') parts.push(rest);
+  return parts;
 }
 
 /**
  * Prepare model output for the voice channel.
  *
- * Conversational replies (the normal case after Jarvis synthesizes) are spoken
- * in full after sanitize — no 320-char ceiling, no "stop after two periods".
- * Only obvious technical dumps are shortened to the first few substance sentences.
+ * Speaks the **full** sanitized answer (all substance sentences). Length is
+ * not truncated — long replies are chunked later by {@link splitSentences} /
+ * {@link speakRedactedBySentence} for the provider. UI-only "Written details"
+ * tails and orchestration meta lines are dropped.
  */
-export function textForSpeech(text: string, limits: TextForSpeechLimits = {}): string {
-  const maxDumpSentences = limits.maxDumpSentences ?? 4;
-
-  const explicit = extractExplicitSpokenLead(text);
-  if (explicit) {
-    return sanitizeForSpeech(explicit);
-  }
-
+export function textForSpeech(text: string, _limits: TextForSpeechLimits = {}): string {
   const stripped = stripWrittenSections(text);
   const clean = sanitizeForSpeech(stripped);
   if (clean === '') return '';
@@ -153,11 +156,7 @@ export function textForSpeech(text: string, limits: TextForSpeechLimits = {}): s
   const substance = sentences.filter((s) => !isMetaSentence(s));
   if (substance.length > 0) sentences = substance;
 
-  // Normal conversational answer: speak every substance sentence.
-  if (!looksLikeDump(text) && !looksLikeDump(stripped)) {
-    return sentences.join(' ');
-  }
-
-  // Dump fallback: a few complete sentences only — never mid-word slice.
-  return sentences.slice(0, maxDumpSentences).join(' ');
+  // Expand rare ultra-long sentences so each TTS request stays bounded.
+  const chunks = sentences.flatMap((s) => splitOversizedSentence(s));
+  return chunks.join(' ');
 }

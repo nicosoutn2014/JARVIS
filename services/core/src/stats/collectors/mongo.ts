@@ -1,7 +1,7 @@
 import { MongoClient, type Db } from 'mongodb';
 import type { StatsInsight, StatsMetric, StatsMetricWindow } from '@jarvis/contracts';
 import type { CollectorContext, CollectorResult } from './types.js';
-import { secretPresent } from '../secrets.js';
+import { resolveMongoConfig } from './mongo-config.js';
 import {
   BOARD_WINDOWS,
   WEEKDAY_LABELS,
@@ -198,13 +198,13 @@ export async function collectMongo(
   ctx: CollectorContext,
   connect: MongoConnect = defaultConnect,
 ): Promise<CollectorResult> {
-  const src = ctx.config.sources['mongo'];
-  const envKey = src && typeof src.env === 'string' ? src.env : 'CLICKNCHEF_MONGO_URI';
-  if (!secretPresent(ctx.secrets, envKey)) {
+  const resolved = resolveMongoConfig(ctx.config, ctx.secrets);
+  if (!resolved.ok) {
+    const envKey = resolved.error.replace(/^missing_secret:/, '') || 'CLICKNCHEF_MONGO_URI';
     return {
       source: 'mongo',
       ok: false,
-      error: `missing_secret:${envKey}`,
+      error: resolved.error,
       metrics: [],
       insights: [
         {
@@ -216,8 +216,8 @@ export async function collectMongo(
     };
   }
 
-  const uri = ctx.secrets[envKey]!;
-  const dbName = src && typeof src.db === 'string' && src.db ? src.db : undefined;
+  const uri = resolved.mongo.uri;
+  const dbName = resolved.mongo.dbName;
   const tz = boardTimezone(ctx.config.timezone);
   const now = new Date();
 
