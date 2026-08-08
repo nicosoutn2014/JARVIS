@@ -1,28 +1,78 @@
 # Dependencies
 node_modules/
+.pnpm-store/
+.yarn/
+.pnp.*
 
 # Build output
 dist/
 build/
+out/
 *.tsbuildinfo
+*.map
+
+# Vite / bundler caches
+.vite/
+.turbo/
+.cache/
+*.local
 
 # Tauri / Rust
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/WixTools/
+*.dmg
+*.app
+*.exe
+*.msi
+*.AppImage
+*.deb
+*.rpm
 
-# Env & secrets — never commit. Real secrets live in macOS Keychain.
+# Env & secrets — never commit. Real secrets live outside the repo
+# (e.g. ~/Library/Application Support/Jarvis/{model,tts,voice,secrets}/).
 .env
 .env.*
 !.env.example
+!**/*.EXAMPLE.env
+!**/*.example.env
+secrets.env
+**/secrets/*.env
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa
+id_ed25519
+google-play*.json
+*-service-account*.json
+credentials.json
+**/service-account*.json
 
 # OS / editor
 .DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Logs & debug
 *.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
 
-# Test coverage
+# Test / e2e artifacts
 coverage/
+playwright-report/
+test-results/
+blob-report/
+**/playwright/.cache/
 
-# Local Claude Code settings (per-machine)
+# Local Claude / Cursor machine settings
 .claude/settings.local.json
 
 # Benchmark output (local measurements, machine-specific)
@@ -30,3 +80,17 @@ benchmark-results.json
 
 # Per-project Jarvis state (brain index, etc.) — never committed
 .jarvis/
+
+# Heavy local ML / voice downloads (install via setup scripts, not git)
+*.gguf
+*.onnx
+*.onnx.data
+whisper.cpp/
+**/sherpa-onnx-kws-*/
+**/ggml-*.bin
+
+# Temporary scratch
+tmp/
+.tmp/
+.temp/
+*.tmp
