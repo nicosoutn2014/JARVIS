@@ -13,6 +13,7 @@ import { JarvisJobSchema } from './job.js';
 import { StatsCardSchema, StatsSnapshotViewSchema } from './stats.js';
 import { MailDraftSchema, MailPreviewSchema } from './mail.js';
 import { AutonomyHudSchema } from './autonomy.js';
+import { ResultPanelSchema } from './result-panel.js';
 
 /**
  * Events streamed from the core to clients (desktop UI, later mobile).
@@ -51,6 +52,21 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
     ok: z.boolean(),
   }),
   z.object({ type: z.literal('verification.completed'), result: VerificationResultSchema }),
+  /**
+   * Older tool rounds were folded to keep the transcript inside the window.
+   * A first-class event rather than a `status` message: status is overwritten by
+   * the next round within milliseconds, and this is the signal you need in order
+   * to tell a long dig-in apart from a model losing the thread.
+   */
+  z.object({
+    type: z.literal('context.compacted'),
+    /** Rounds folded by this pass. */
+    rounds: z.number().int().positive(),
+    /** Rounds folded so far this turn. */
+    totalRounds: z.number().int().positive(),
+    /** Transcript size after folding, in characters. */
+    contextChars: z.number().int().nonnegative(),
+  }),
   z.object({ type: z.literal('brain.indexed'), stats: BrainIndexStatsSchema }),
   z.object({ type: z.literal('brain.invalidated'), reason: z.string().min(1) }),
   z.object({ type: z.literal('brain.node.read'), node: BrainNodeSchema }),
@@ -150,6 +166,8 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('mail.preview.clear') }),
   z.object({ type: z.literal('autonomy.hud'), hud: AutonomyHudSchema }),
   z.object({ type: z.literal('autonomy.hud.clear') }),
+  z.object({ type: z.literal('result.panel'), panel: ResultPanelSchema }),
+  z.object({ type: z.literal('result.panel.clear') }),
   z.object({
     type: z.literal('conversation.saved'),
     id: z.string().uuid(),
@@ -159,6 +177,7 @@ export const JarvisEventSchema = z.discriminatedUnion('type', [
     type: z.literal('conversation.resumed'),
     id: z.string().uuid(),
     title: z.string().min(1),
+    resultPanels: z.array(ResultPanelSchema).max(8).optional(),
   }),
 ]);
 

@@ -28,7 +28,15 @@
       "appId": "XXXXXXXXX",
       "downloadsEstimate": 700
     },
-    "imap": { "envPrefix": "STATS_IMAP_", "folder": "INBOX" }
+    "imap": { "envPrefix": "STATS_IMAP_", "folder": "INBOX" },
+    "cloudwatch": {
+      "region": "us-east-1",
+      "logGroups": {
+        "api": "/ecs/clicknchef-clicknchef-api",
+        "mp": "/ecs/clicknchef-mp-integration",
+        "ai": "/ecs/clicknchef-ai-agent"
+      }
+    }
   },
   "autonomy": {
     "enabled": true,

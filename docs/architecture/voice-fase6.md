@@ -19,7 +19,10 @@ Also running on this machine:
 | Kokoro on `:8880` | `curl http://127.0.0.1:8880/v1/models` |
 | Mic permission | Browser or Tauri → System Settings → Microphone |
 
-Then: **Enable mic** → say **“Hey Jarvis”** (or Simulate) → speak a command → pause ~3.5 s (end of utterance).
+Then: **Mic on** (top bar) → say **“Hey Jarvis”** (or Simulate) → speak a
+command → pause ~3.5 s (end of utterance). Capture must not monitor the mic to
+speakers (`echoCancellation` would cancel the wake phrase). Engines should show
+`wake sherpa-onnx-kws` — `mock-wake` only accepts Simulate.
 
 ## Package
 

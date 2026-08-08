@@ -90,27 +90,27 @@ export function ChatMarkdown({ content }: { content: string }): React.JSX.Elemen
     <div className="md-body">
       {blocks.map((block, bi) => {
         const key = `blk-${String(bi)}`;
-        if (block.type === 'ul' || block.type === 'ol') {
-          const ListTag = block.type;
+        if (block.type === 'p') {
           return (
-            <ListTag key={key} className="md-list">
-              {block.items.map((item, li) => (
-                <li key={`${key}-${String(li)}`}>
-                  {renderInline(item, `${key}-${String(li)}`)}
-                </li>
+            <p key={key} className="md-p">
+              {block.lines.map((line, li) => (
+                <span key={`${key}-l${String(li)}`}>
+                  {li > 0 ? <br /> : null}
+                  {renderInline(line, `${key}-l${String(li)}`)}
+                </span>
               ))}
-            </ListTag>
+            </p>
           );
         }
+        const ListTag = block.type;
         return (
-          <p key={key} className="md-p">
-            {block.lines.map((line, li) => (
-              <span key={`${key}-l${String(li)}`}>
-                {li > 0 ? <br /> : null}
-                {renderInline(line, `${key}-l${String(li)}`)}
-              </span>
+          <ListTag key={key} className="md-list">
+            {block.items.map((item, li) => (
+              <li key={`${key}-${String(li)}`}>
+                {renderInline(item, `${key}-${String(li)}`)}
+              </li>
             ))}
-          </p>
+          </ListTag>
         );
       })}
     </div>

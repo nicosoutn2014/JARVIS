@@ -1,5 +1,6 @@
 import { useState, type JSX } from 'react';
 import type { BackgroundJob } from '@jarvis/contracts';
+import { ContextMeter } from '../activity/ContextMeter.js';
 
 function relativeTime(iso: string | null, nowMs: number): string {
   if (!iso) return 'never';
@@ -41,16 +42,28 @@ export interface BackgroundJobsStripProps {
   jobs: BackgroundJob[];
   /** Wall clock for relative labels (tests can freeze). */
   nowMs?: number;
+  /** Context pressure for the turn in flight, when a turn is running. */
+  context?: { contextChars: number; budget: number; promptTokens?: number };
 }
 
 export function BackgroundJobsStrip(props: BackgroundJobsStripProps): JSX.Element | null {
   const [openId, setOpenId] = useState<string | null>(null);
-  if (props.jobs.length === 0) return null;
+  // The strip is also the meter's home, so it must survive an empty job list.
+  if (props.jobs.length === 0 && !props.context) return null;
   const nowMs = props.nowMs ?? Date.now();
   const open = props.jobs.find((j) => j.id === openId);
 
   return (
     <footer className="bg-jobs" aria-label="Background jobs">
+      {props.context ? (
+        <ContextMeter
+          contextChars={props.context.contextChars}
+          budget={props.context.budget}
+          {...(props.context.promptTokens !== undefined
+            ? { promptTokens: props.context.promptTokens }
+            : {})}
+        />
+      ) : null}
       <ul className="bg-jobs-list">
         {props.jobs.map((job) => (
           <li key={job.id}>

@@ -47,7 +47,7 @@ describe('jarvis style prompt contracts', () => {
     const prompt = loadAgentPrompt('jarvis');
     expect(prompt.body).toMatch(/Always reply in English/i);
     expect(prompt.body).toMatch(/never answer in Spanish/i);
-    expect(prompt.body).toMatch(/Good ACK:/i);
+    expect(prompt.body).toMatch(/Good ACK/i);
     expect(prompt.body).toMatch(/NestJS/i);
   });
 

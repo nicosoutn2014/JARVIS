@@ -46,6 +46,12 @@ export type TtsSpeakOptions = {
   signal?: AbortSignal;
   forVoice?: boolean;
   leadOnly?: boolean;
+  /**
+   * When false, PCM/lifecycle events go only to the speak() iterator (e.g. HTTP
+   * NDJSON). Default true also publishes on the TTS bus for the voice WebSocket.
+   * HTTP + mic-on must use false or the desktop plays the same cue twice.
+   */
+  broadcast?: boolean;
 };
 
 export type TtsEventListener = (event: JarvisEvent) => void;
@@ -211,7 +217,9 @@ export async function createTtsRuntime(options: CreateTtsRuntimeOptions = {}): P
     let seq = 0;
 
     const publish = (ev: JarvisEvent): void => {
-      emit(ev);
+      if (job.options.broadcast !== false) {
+        emit(ev);
+      }
       job.bridge.push(ev);
     };
 

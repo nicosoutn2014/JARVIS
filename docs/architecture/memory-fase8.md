@@ -30,6 +30,10 @@ Embeddings: `DisabledEmbeddingProvider` / `embeddingsEnabled() === false`.
 | `memory_forget`  | 1     | Soft-delete                                         |
 
 Chat injects retrieved memories as a system DATA block (after project context).
+Recent **episodic** notes are boosted when present (light recall after a prior
+chat was cleared). Closing / clearing a chat with real work auto-flushes one
+episodic summary from session working memory — see
+[session-wm-fase17.md](./session-wm-fase17.md).
 
 ## API
 

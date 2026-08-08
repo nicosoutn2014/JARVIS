@@ -449,14 +449,135 @@ export function evaluateTool(declaration: ToolDeclaration, input: unknown): Eval
       actionSummary: `Browse ${url}${headed ? ' (headed)' : ''}`,
     };
   }
+  if (declaration.name === 'open_urls') {
+    const body = typeof input === 'object' && input !== null ? input : {};
+    const rawUrls = 'urls' in body ? Reflect.get(body, 'urls') : undefined;
+    const urls = Array.isArray(rawUrls)
+      ? rawUrls.filter((u): u is string => typeof u === 'string')
+      : [];
+    const bad = urls.find((u) => !u.startsWith('http://') && !u.startsWith('https://'));
+    if (urls.length === 0 || bad) {
+      return {
+        level: 4,
+        scope: ['browser:denied'],
+        reversible: false,
+        affected: bad ? [bad] : [],
+        actionSummary: 'open_urls',
+        denied: 'Only http(s) public URLs are allowed',
+      };
+    }
+    return {
+      level: declaration.requiredLevel,
+      scope: urls.map((u) => `browser:open:${u}`),
+      reversible: true,
+      affected: urls,
+      actionSummary:
+        urls.length === 1
+          ? `Open in browser: ${urls[0]}`
+          : `Open ${String(urls.length)} pages in default browser`,
+    };
+  }
+
+  if (declaration.name === 'mongo_query') {
+    return {
+      level: declaration.requiredLevel,
+      scope: [`tool:${declaration.name}`],
+      reversible: declaration.reversible,
+      affected: mongoAffected(input),
+      actionSummary: summarizeMongoQuery(input),
+    };
+  }
+  if (declaration.name === 'mongo_schema') {
+    return {
+      level: declaration.requiredLevel,
+      scope: [`tool:${declaration.name}`],
+      reversible: declaration.reversible,
+      affected: mongoAffected(input),
+      actionSummary: summarizeMongoSchema(input),
+    };
+  }
+  if (declaration.name === 'cloudwatch_logs') {
+    return {
+      level: declaration.requiredLevel,
+      scope: [`tool:${declaration.name}`],
+      reversible: declaration.reversible,
+      affected: cloudwatchAffected(input),
+      actionSummary: summarizeCloudwatchLogs(input),
+    };
+  }
+  if (declaration.name === 'save_result_panel') {
+    const path = readString(input, 'path');
+    const name = readString(input, 'name');
+    const target = path
+      ? path
+      : name
+        ? `specs/proposals/YYYY-MM-DD-${name}/`
+        : 'specs/proposals/YYYY-MM-DD-{active}/';
+    return {
+      level: declaration.requiredLevel,
+      scope: [`tool:${declaration.name}`, `path:${target}`],
+      reversible: declaration.reversible,
+      affected: [target],
+      actionSummary: `Save result panel → ${target}`,
+    };
+  }
 
   return {
     level: declaration.requiredLevel,
     scope: [`tool:${declaration.name}`],
     reversible: declaration.reversible,
     affected: [],
-    actionSummary: declaration.description.slice(0, 200),
+    // Prefer a short name over the long tool description (UI truncates poorly).
+    actionSummary: declaration.name,
   };
+}
+
+function readString(input: unknown, field: string): string {
+  if (typeof input !== 'object' || input === null) return '';
+  const v = Reflect.get(input, field);
+  return typeof v === 'string' ? v : '';
+}
+
+function summarizeMongoQuery(input: unknown): string {
+  const action = readString(input, 'action') || 'find';
+  const collection = readString(input, 'collection') || '?';
+  const sort =
+    typeof input === 'object' && input !== null ? Reflect.get(input, 'sort') : undefined;
+  const sortBits =
+    typeof sort === 'object' && sort !== null
+      ? Object.entries(sort as Record<string, unknown>)
+          .map(([k, v]) => `${k}:${String(v)}`)
+          .join(',')
+      : '';
+  const limitRaw =
+    typeof input === 'object' && input !== null ? Reflect.get(input, 'limit') : undefined;
+  const limit =
+    typeof limitRaw === 'number' && Number.isFinite(limitRaw) ? ` limit ${String(limitRaw)}` : '';
+  const sortPart = sortBits ? ` sort ${sortBits}` : '';
+  return `Mongo ${action} ${collection}${sortPart}${limit}`.slice(0, 500);
+}
+
+function summarizeMongoSchema(input: unknown): string {
+  const action = readString(input, 'action') || 'sample';
+  if (action === 'list_collections') return 'Mongo schema · list collections';
+  const collection = readString(input, 'collection') || '?';
+  return `Mongo schema · sample ${collection}`;
+}
+
+function summarizeCloudwatchLogs(input: unknown): string {
+  const action = readString(input, 'action') || 'filter';
+  const logGroup = readString(input, 'logGroup') || '?';
+  return `CloudWatch ${action} · ${logGroup}`.slice(0, 500);
+}
+
+function mongoAffected(input: unknown): string[] {
+  const collection = readString(input, 'collection');
+  return collection ? [collection] : [];
+}
+
+function cloudwatchAffected(input: unknown): string[] {
+  const logGroup = readString(input, 'logGroup');
+  return logGroup ? [logGroup] : [];
 }
 
 /** Glob-ish scope match: `write:src/**` matches `write:src/a.ts`. */

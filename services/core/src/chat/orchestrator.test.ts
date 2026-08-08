@@ -103,6 +103,13 @@ describe('runChat orchestrator', () => {
     expect(events.some((e) => e.type === 'tool.completed')).toBe(true);
     expect(events.some((e) => e.type === 'text.delta')).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: 'done' });
+    const spoken = events
+      .filter((e): e is Extract<(typeof events)[number], { type: 'text.delta' }> => e.type === 'text.delta')
+      .map((e) => e.text)
+      .join('');
+    // Tool-round preambles must stay silent; only the post-tool answer streams.
+    expect(spoken).not.toMatch(/Let me inspect the project structure/i);
+    expect(spoken).toMatch(/Based on the project files/i);
   });
 
   it('streams a findings checkpoint when the tool-round budget is exhausted', async () => {
@@ -147,5 +154,91 @@ describe('runChat orchestrator', () => {
     expect(checkpoint).toMatch(/tool budget/i);
     expect(checkpoint).toMatch(/Findings:/i);
     expect(checkpoint).toMatch(/list_files/i);
+  });
+
+  it('folds older tool rounds once the transcript outgrows the window', async () => {
+    const ROUNDS = 6;
+    const dir = await (async () => {
+      const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+      const os = await import('node:os');
+      const path = await import('node:path');
+      const { canonicalizeRoot } = await import('@jarvis/project-sandbox');
+      const d = await mkdtemp(path.join(os.tmpdir(), 'jarvis-chat-compact-'));
+      await mkdir(path.join(d, 'src'));
+      for (let i = 0; i < ROUNDS; i++) {
+        await writeFile(path.join(d, 'src', `a${String(i)}.txt`), 'x'.repeat(3_000), 'utf8');
+      }
+      return canonicalizeRoot(d);
+    })();
+
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'chat-compact',
+      rootPath: dir,
+      selectedAt: new Date().toISOString(),
+    });
+    const store = createCoreStore();
+    const provider = new MockProvider();
+    // Distinct paths so dedup does not collapse the rounds instead.
+    for (let i = 0; i < ROUNDS; i++) {
+      provider.enqueue({
+        events: [
+          {
+            type: 'tool_call',
+            call: {
+              id: `r${String(i)}`,
+              name: 'read_file',
+              arguments: { path: `src/a${String(i)}.txt` },
+            },
+          },
+        ],
+      });
+    }
+    provider.enqueue({
+      events: [
+        { type: 'text.delta', text: 'All read.' },
+        { type: 'usage', promptTokens: 6000, completionTokens: 20, totalTokens: 6020 },
+      ],
+    });
+
+    const compactions: Array<{ rounds: number; totalRounds: number; contextChars: number }> = [];
+    const usage: Array<{ contextChars?: number; contextBudget?: number; promptTokens?: number }> =
+      [];
+    for await (const e of runChat({
+      project,
+      sessionId: project.id,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      // runChat resolves the agent's own profile, so pin it or jarvis would run
+      // on opencode-kimi's 48k window and never reach the budget here.
+      resolveProfile: () => getProfile('mock'),
+      userMessage: 'Read every file',
+      signal: new AbortController().signal,
+      permissions: createPermissionEngine(),
+    })) {
+      if (e.type === 'context.compacted') compactions.push(e);
+      if (e.type === 'model.usage') usage.push(e);
+    }
+
+    // A first-class event, not a `status` line: the UI needs it to survive the
+    // next round, which would otherwise overwrite the status immediately.
+    expect(compactions.length).toBeGreaterThan(0);
+    expect(compactions[0]!.rounds).toBeGreaterThan(0);
+    expect(compactions[0]!.contextChars).toBeGreaterThan(0);
+    // Cumulative across passes, so the UI can key entries without collisions.
+    expect(compactions.at(-1)!.totalRounds).toBeGreaterThanOrEqual(compactions[0]!.totalRounds);
+
+    // Pressure rides on the usage event against the budget that governs folding —
+    // not numCtx, which would sit calm while rounds were already being folded.
+    expect(usage.length).toBeGreaterThan(0);
+    expect(usage[0]!.contextBudget).toBe(getProfile('mock').maxContextChars);
+    expect(usage[0]!.contextChars).toBeGreaterThan(0);
+    expect(usage[0]!.promptTokens).toBe(6000);
+
+    const finished = store.recentAudit(200).find((e) => e.summary.startsWith('Chat finished'));
+    expect(finished).toBeDefined();
+    expect(Number(Reflect.get(finished!.data ?? {}, 'compactedRounds'))).toBeGreaterThan(0);
+    expect(Number(Reflect.get(finished!.data ?? {}, 'contextChars'))).toBeGreaterThan(0);
   });
 });

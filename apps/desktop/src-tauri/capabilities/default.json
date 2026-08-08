@@ -3,5 +3,9 @@
   "identifier": "default",
   "description": "Minimal capability for the main window. Directory picker only — no filesystem read/write or shell for the webview.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "allow-system-vitals"
+  ]
 }

@@ -104,6 +104,23 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
     },
     required: ['query'],
   },
+  open_urls: {
+    type: 'object',
+    properties: {
+      urls: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          '1–3 most relevant public https:// URLs to open in the user default browser (news, articles, docs).',
+      },
+      titles: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional short titles parallel to urls (for confirm / audit).',
+      },
+    },
+    required: ['urls'],
+  },
   delegate: {
     type: 'object',
     properties: {
@@ -150,7 +167,7 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       refresh: {
         type: 'boolean',
         description:
-          'If true, run collectors before reading. Prefer false; versus/deltas use SQLite.',
+          'Force collectors (default false). Prefer false after a recent collect; true only if missing/stale or user asked to refresh. Soft-ignored when snapshot < ~10 min old.',
       },
     },
   },
@@ -179,7 +196,7 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       },
       collection: {
         type: 'string',
-        description: 'Collection name (e.g. chefs, bookings)',
+        description: 'Collection name (discover via mongo_schema when unsure)',
       },
       filter: {
         type: 'object',
@@ -190,6 +207,12 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
         type: 'object',
         description: 'Optional find projection',
         additionalProperties: true,
+      },
+      sort: {
+        type: 'object',
+        description:
+          'Find sort chosen from the ask: field → 1 (asc) or -1 (desc), e.g. { createdAt: -1 } for newest. When order matters, always set it — limit alone is not chronological',
+        additionalProperties: { type: 'number' },
       },
       pipeline: {
         type: 'array',
@@ -202,6 +225,133 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
       },
     },
     required: ['action', 'collection'],
+  },
+  mongo_schema: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['list_collections', 'sample'],
+        description: 'list_collections = names; sample = field keys/types from one doc',
+      },
+      collection: {
+        type: 'string',
+        description: 'Required for sample',
+      },
+    },
+    required: ['action'],
+  },
+  present_result: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['show', 'clear'],
+        description: 'show = display Result dock; clear = hide it',
+      },
+      panel: {
+        type: 'object',
+        description:
+          'Dynamic payload: kind table|chart|markdown|diagram|mockup with title + matching fields',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['table', 'chart', 'markdown', 'diagram', 'mockup'],
+          },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          columns: { type: 'array', items: { type: 'string' } },
+          rows: {
+            type: 'array',
+            items: {
+              type: 'array',
+              items: { type: ['string', 'number', 'boolean', 'null'] },
+            },
+          },
+          chart: {
+            type: 'object',
+            properties: {
+              labels: { type: 'array', items: { type: 'string' } },
+              values: { type: 'array', items: { type: 'number' } },
+            },
+          },
+          body: { type: 'string', description: 'Markdown body when kind=markdown' },
+          source: {
+            type: 'string',
+            description:
+              'Mermaid source when kind=diagram. ASCII ids, quoted labels, include edges.',
+          },
+          html: {
+            type: 'string',
+            description:
+              'Self-contained HTML document when kind=mockup (phone frame + inline CSS; compact).',
+          },
+        },
+        required: ['kind', 'title'],
+      },
+    },
+    required: ['action'],
+  },
+  save_result_panel: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        description:
+          'Short proposal name (slug). First save creates specs/proposals/YYYY-MM-DD-{slug}/; omit on follow-ups in the same chat to reuse that folder.',
+      },
+      saveAll: {
+        type: 'boolean',
+        description:
+          'When true (or when name/path/panel are omitted), save every open Result dock panel into the proposal folder.',
+      },
+      filename: {
+        type: 'string',
+        description:
+          'Optional file name inside the proposal folder for a single panel (e.g. flow.mmd). Defaults from panel kind/title.',
+      },
+      path: {
+        type: 'string',
+        description:
+          'Advanced override only. Prefer omit — folder is always specs/proposals/YYYY-MM-DD-name/. If set: under specs/proposals/, docs/proposals/, or design-outputs/.',
+      },
+      panel: {
+        type: 'object',
+        description:
+          'Optional single panel (same shape as present_result). Prefer omit + saveAll to persist the whole proposal dock.',
+      },
+    },
+  },
+  cloudwatch_logs: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['filter', 'insights'],
+        description: 'filter = FilterLogEvents; insights = Logs Insights query',
+      },
+      logGroup: {
+        type: 'string',
+        description: 'Alias from stats sources.cloudwatch.logGroups (e.g. api) or full /ecs/... name',
+      },
+      filterPattern: {
+        type: 'string',
+        description: 'CloudWatch filter pattern (filter action)',
+      },
+      query: {
+        type: 'string',
+        description: 'Logs Insights query string (insights action)',
+      },
+      windowMinutes: {
+        type: 'number',
+        description: 'Lookback window in minutes (default 60)',
+      },
+      limit: {
+        type: 'number',
+        description: 'Max events/rows (default 20, max 50)',
+      },
+    },
+    required: ['action', 'logGroup'],
   },
   stats_mark_briefed: {
     type: 'object',
@@ -317,7 +467,11 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
         type: 'boolean',
         description: 'true for wake/schedule (anti-spam); false when user asked',
       },
-      refresh: { type: 'boolean', description: 'Run stats collectors first' },
+      refresh: {
+        type: 'boolean',
+        description:
+          'Force collectors (default false). Prefer false for “pull up / brief me”; only true on refresh/now/update or missing/stale snapshot',
+      },
       emitHud: { type: 'boolean', description: 'Emit stats HUD brief cards (default true)' },
     },
   },

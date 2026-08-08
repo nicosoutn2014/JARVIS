@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { resolveMongoConfig } from './mongo-config.js';
+import { formatMongoConnectError, resolveMongoConfig } from './mongo-config.js';
 import type { ProjectStatsConfig } from '../config.js';
+
+describe('formatMongoConnectError', () => {
+  it('maps Atlas TLS alert 80 to an IP allowlist hint', () => {
+    const msg = formatMongoConnectError(
+      new Error(
+        'SSL routines:ssl3_read_bytes:tlsv1 alert internal error:SSL alert number 80',
+      ),
+    );
+    expect(msg).toMatch(/Network Access/i);
+    expect(msg).toMatch(/IP/i);
+  });
+});
 
 describe('resolveMongoConfig', () => {
   const base = {

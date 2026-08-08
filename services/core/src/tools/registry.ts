@@ -34,6 +34,7 @@ import {
   previewStartService,
 } from './services.js';
 import { browserSessionTool, previewBrowserSession } from './browser-session.js';
+import { openUrlsTool, previewOpenUrls } from './open-urls.js';
 import { findProjectTool, selectProjectTool } from './project-select.js';
 import { delegateTool } from './delegate.js';
 import { cancelJobTool } from './cancel-job.js';
@@ -49,7 +50,11 @@ import { mailInboxTool } from './mail-inbox.js';
 import { autonomyLedgerTool, sentryIssuesTool } from './autonomy-tools.js';
 import { opsBriefTool } from './ops-brief.js';
 import { mailTriageTool } from './mail-triage.js';
-import { mongoQueryTool } from './mongo-query.js';
+import { mongoQueryTool, previewMongoQuery } from './mongo-query.js';
+import { mongoSchemaTool, previewMongoSchema } from './mongo-schema.js';
+import { presentResultTool } from './present-result.js';
+import { saveResultPanelTool } from './save-result-panel.js';
+import { cloudwatchLogsTool, previewCloudwatchLogs } from './cloudwatch-logs.js';
 import { saveConversationTool } from './save-conversation.js';
 import { evaluateSpecAutoApprove } from './spec-auto-approve.js';
 import type { AnyRegisteredTool, ToolHarnessRuntime, ToolInvokeResult } from './types.js';
@@ -68,6 +73,10 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     statsConceptTool,
     statsHudTool,
     mongoQueryTool,
+    mongoSchemaTool,
+    presentResultTool,
+    saveResultPanelTool,
+    cloudwatchLogsTool,
     mailInboxTool,
     mailTriageTool,
     autonomyLedgerTool,
@@ -93,6 +102,7 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
     stopServiceTool,
     readServiceLogsTool,
     browserSessionTool,
+    openUrlsTool,
     findProjectTool,
     selectProjectTool,
     saveConversationTool,
@@ -337,6 +347,25 @@ export async function invokeTool(options: {
       }
     } else if (toolName === 'rename_path') {
       preview = previewRenamePath(parsed.data as { from: string; to: string });
+    } else if (toolName === 'save_result_panel') {
+      const body = parsed.data as {
+        path?: string;
+        name?: string;
+        saveAll?: boolean;
+        panel?: { kind?: string; title?: string };
+      };
+      if (body.path) {
+        const kind = body.panel?.kind ?? 'panel';
+        const title = body.panel?.title ? `: ${body.panel.title}` : '';
+        preview = `Save ${kind}${title} → ${body.path}`;
+      } else {
+        const folder = body.name
+          ? `specs/proposals/YYYY-MM-DD-${body.name}`
+          : 'specs/proposals/YYYY-MM-DD-{active}';
+        preview = body.saveAll
+          ? `Save all Result panels → ${folder}/`
+          : `Save Result panel → ${folder}/`;
+      }
     } else if (toolName === 'run_command') {
       const argv = (parsed.data as { argv: string[] }).argv;
       preview = await previewRunCommand(project.rootPath, argv);
@@ -364,6 +393,14 @@ export async function invokeTool(options: {
       preview = `stop_service ${(parsed.data as { id: string }).id}`;
     } else if (toolName === 'browser_session') {
       preview = previewBrowserSession(parsed.data);
+    } else if (toolName === 'open_urls') {
+      preview = previewOpenUrls(parsed.data);
+    } else if (toolName === 'mongo_query') {
+      preview = previewMongoQuery(parsed.data);
+    } else if (toolName === 'mongo_schema') {
+      preview = previewMongoSchema(parsed.data);
+    } else if (toolName === 'cloudwatch_logs') {
+      preview = previewCloudwatchLogs(parsed.data);
     }
 
     const { request, wait } = options.permissions.createRequest({

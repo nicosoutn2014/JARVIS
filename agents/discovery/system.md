@@ -20,3 +20,6 @@ Rules:
 6. Stay within the success criteria. Put long excerpts in tool results; keep
    your final summary short so Jarvis can speak it.
 7. Do not invent notes or file contents. If the brain has no match, say so.
+8. **Session lane:** when a system block lists your prior briefs/outputs for
+   this chat, reuse them. You do not see the user↔Jarvis conversation. Do not
+   re-discover from zero unless the new goal contradicts that lane.

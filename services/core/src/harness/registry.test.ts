@@ -1,10 +1,37 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getAgentDefinition, listDelegatableAgents } from './registry.js';
 
+describe('agent registry — JARVIS_MODEL_PROFILE override', () => {
+  const key = 'JARVIS_MODEL_PROFILE';
+  let prev: string | undefined;
+
+  beforeEach(() => {
+    prev = process.env[key];
+    delete process.env[key];
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env[key];
+    else process.env[key] = prev;
+  });
+
+  it('defaults Jarvis/Coding to opencode-kimi', () => {
+    expect(getAgentDefinition('jarvis').modelProfileId).toBe('opencode-kimi');
+    expect(getAgentDefinition('coding').modelProfileId).toBe('opencode-kimi');
+  });
+
+  it('remaps Jarvis/Coding to opencode-grok when env is set', () => {
+    process.env[key] = 'opencode-grok';
+    expect(getAgentDefinition('jarvis').modelProfileId).toBe('opencode-grok');
+    expect(getAgentDefinition('coding').modelProfileId).toBe('opencode-grok');
+    // Specialists keep their own profiles.
+    expect(getAgentDefinition('stats').modelProfileId).not.toBe('opencode-grok');
+  });
+});
+
 describe('agent registry — web specialist', () => {
-  it('registers web with browser_session only', () => {
+  it('registers web with browser_session + open_urls', () => {
     const web = getAgentDefinition('web');
-    expect(web.allowedTools).toEqual(['browser_session']);
+    expect(web.allowedTools).toEqual(['browser_session', 'open_urls']);
     expect(listDelegatableAgents().some((a) => a.id === 'web')).toBe(true);
   });
 
@@ -27,6 +54,11 @@ describe('agent registry — jarvis companion tools', () => {
         'read_file',
         'delegate',
         'mongo_query',
+        'mongo_schema',
+        'present_result',
+        'save_result_panel',
+        'open_urls',
+        'cloudwatch_logs',
         'stats_collect',
         'git_status',
         'git_diff',
@@ -39,5 +71,7 @@ describe('agent registry — jarvis companion tools', () => {
     expect(jarvis.allowedTools).not.toContain('write_patch');
     expect(jarvis.allowedTools).not.toContain('run_command');
     expect(getAgentDefinition('stats').allowedTools).toContain('mongo_query');
+    expect(getAgentDefinition('stats').allowedTools).toContain('mongo_schema');
+    expect(getAgentDefinition('stats').allowedTools).toContain('save_result_panel');
   });
 });

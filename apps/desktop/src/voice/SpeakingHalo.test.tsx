@@ -9,7 +9,16 @@ describe('SpeakingHalo', () => {
   });
 
   it('renders a canvas when active', () => {
-    const html = renderToStaticMarkup(<SpeakingHalo active getLevel={() => 0.5} />);
+    const html = renderToStaticMarkup(
+      <SpeakingHalo
+        active
+        getLevel={() => 0.5}
+        getSpectrum={(out) => {
+          out.fill(0.4);
+          return out.length;
+        }}
+      />,
+    );
     expect(html).toContain('speaking-halo');
     expect(html).toContain('<canvas');
   });

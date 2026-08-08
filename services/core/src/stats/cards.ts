@@ -182,7 +182,7 @@ export function buildStatsCards(options: {
     const d = cmpByKey.get('bookings.created.week')?.deltaPct;
     candidates.push({
       key: bookingsWeek.key,
-      title: 'Bookings week',
+      title: 'Created this week',
       priority: 10,
       metric: bookingsWeek,
       ...(typeof d === 'number' ? { deltaPct: d } : {}),
@@ -191,7 +191,7 @@ export function buildStatsCards(options: {
     const d = cmpByKey.get('bookings.created.day')?.deltaPct;
     candidates.push({
       key: bookingsDay.key,
-      title: 'Bookings today',
+      title: 'Created today',
       priority: 10,
       metric: bookingsDay,
       ...(typeof d === 'number' ? { deltaPct: d } : {}),
@@ -204,7 +204,7 @@ export function buildStatsCards(options: {
     const d = cmpByKey.get('bookings.created.week')?.deltaPct;
     candidates.push({
       key: bookingsWeek.key,
-      title: 'Bookings week',
+      title: 'Created this week',
       priority: 10,
       metric: bookingsWeek,
       ...(typeof d === 'number' ? { deltaPct: d } : {}),

@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { AuditEntry, ChatMessage, JarvisEvent, Project, Session } from '@jarvis/contracts';
+import type {
+  AuditEntry,
+  ChatMessage,
+  JarvisEvent,
+  Project,
+  ResultPanel,
+  Session,
+  SessionWorkingMemory,
+} from '@jarvis/contracts';
 import { AuditEntrySchema, SessionSchema } from '@jarvis/contracts';
 import type { BrainRuntime } from './brain/runtime.js';
 import { closeBrain } from './brain/runtime.js';
@@ -8,6 +16,10 @@ import type { MemoryRuntime } from './memory/runtime.js';
 import { ServiceManager } from './dev/services.js';
 import { LOBBY_PROJECT_ID } from './project/lobby.js';
 import type { PlaybookDigest } from './project/playbook.js';
+import {
+  cloneSessionWorkingMemory,
+  emptySessionWorkingMemory,
+} from './session-wm/memory.js';
 import type { StatsRuntime } from './stats/runtime.js';
 import type { AutonomyRuntime } from './autonomy/runtime.js';
 import type { TtsRuntime } from './tts/runtime.js';
@@ -23,6 +35,7 @@ const MAX_AUDIT_ENTRIES = 500;
 /** Paired user/assistant turns kept as working memory (research checkpoints need room). */
 const MAX_HISTORY_TURNS = 16;
 const MAX_HISTORY_CHARS = 14_000;
+const MAX_RESULT_PANELS = 8;
 
 export interface CoreStore {
   project: Project | undefined;
@@ -69,11 +82,19 @@ export interface CoreStore {
   emitEvent(event: JarvisEvent): void;
   /**
    * Conversation turns for the active session. Only user and assistant text is
-   * kept — tool calls and their results are evidence for one turn, not working
-   * memory, and re-feeding a stale file listing would waste the context window.
+   * kept — tool calls and their results are evidence for one turn; dig-in
+   * evidence lives in {@link sessionWorkingMemory} lanes instead.
    */
   chatHistory(): ChatMessage[];
   appendChatTurn(userMessage: string, assistantText: string): void;
+  /**
+   * Persist the user half of a voice turn as soon as STT commits, so the chat
+   * rail can refresh before the assistant answers. Pair with
+   * {@link appendAssistantNotice} (or drop via {@link dropTrailingUnansweredUser}).
+   */
+  appendUserMessage(userMessage: string): void;
+  /** Remove a trailing user message with no assistant reply (empty/cancelled turn). */
+  dropTrailingUnansweredUser(): void;
   /** Assistant-only notice (async job completion) — no synthetic user turn. */
   appendAssistantNotice(text: string): void;
   /**
@@ -83,6 +104,26 @@ export interface CoreStore {
    */
   replaceChatHistory(messages: ChatMessage[]): void;
   clearChatHistory(): void;
+  /** Hierarchical session WM (Jarvis lane + per-specialist lanes). */
+  sessionWorkingMemory(): SessionWorkingMemory | undefined;
+  setSessionWorkingMemory(wm: SessionWorkingMemory | undefined): void;
+  /** Ensure a WM shell exists for the active session id. */
+  ensureSessionWorkingMemory(): SessionWorkingMemory;
+  updateSessionWorkingMemory(
+    updater: (wm: SessionWorkingMemory) => SessionWorkingMemory,
+  ): SessionWorkingMemory;
+  /** Result HUD panels for this chat (persisted with pinned conversations). */
+  sessionResultPanels(): ResultPanel[];
+  pushSessionResultPanel(panel: ResultPanel): void;
+  setSessionResultPanels(panels: ResultPanel[]): void;
+  clearSessionResultPanels(): void;
+  /**
+   * Sticky `specs/proposals/YYYY-MM-DD-slug` folder for this chat so
+   * "save the proposal" reuses one directory across updates.
+   */
+  activeProposalFolder(): { folder: string; slug: string } | undefined;
+  setActiveProposalFolder(folder: string, slug: string): void;
+  clearActiveProposalFolder(): void;
   appendAudit(partial: {
     actor: AuditEntry['actor'];
     category: AuditEntry['category'];
@@ -112,6 +153,9 @@ export function createCoreStore(): CoreStore {
     pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
+    sessionWm: SessionWorkingMemory | undefined;
+    resultPanels: ResultPanel[];
+    activeProposal: { folder: string; slug: string } | undefined;
     eventListeners: Set<(event: JarvisEvent) => void>;
   } = {
     project: undefined,
@@ -129,6 +173,9 @@ export function createCoreStore(): CoreStore {
     pendingBrainPath: undefined,
     audit: [],
     history: [],
+    sessionWm: undefined,
+    resultPanels: [],
+    activeProposal: undefined,
     eventListeners: new Set(),
   };
 
@@ -200,6 +247,9 @@ export function createCoreStore(): CoreStore {
       state.project = project;
       state.session = session;
       state.history = [];
+      state.sessionWm = undefined;
+      state.resultPanels = [];
+      state.activeProposal = undefined;
     },
     clearProject() {
       closeBrain(state.brain);
@@ -221,6 +271,9 @@ export function createCoreStore(): CoreStore {
         status: 'active',
       });
       state.history = [];
+      state.sessionWm = undefined;
+      state.resultPanels = [];
+      state.activeProposal = undefined;
     },
     ensureSession() {
       if (state.session) return state.session;
@@ -315,6 +368,16 @@ export function createCoreStore(): CoreStore {
       state.history.push({ role: 'assistant', content: assistantText });
       trimHistory();
     },
+    appendUserMessage(userMessage) {
+      const trimmed = userMessage.trim();
+      if (trimmed === '') return;
+      state.history.push({ role: 'user', content: trimmed });
+      trimHistory();
+    },
+    dropTrailingUnansweredUser() {
+      const last = state.history.at(-1);
+      if (last?.role === 'user') state.history.pop();
+    },
     appendAssistantNotice(text) {
       const trimmed = text.trim();
       if (trimmed === '') return;
@@ -333,6 +396,73 @@ export function createCoreStore(): CoreStore {
     },
     clearChatHistory() {
       state.history = [];
+      state.sessionWm = undefined;
+      state.resultPanels = [];
+      state.activeProposal = undefined;
+    },
+    sessionWorkingMemory() {
+      return state.sessionWm ? cloneSessionWorkingMemory(state.sessionWm) : undefined;
+    },
+    setSessionWorkingMemory(wm) {
+      state.sessionWm = wm ? cloneSessionWorkingMemory(wm) : undefined;
+    },
+    ensureSessionWorkingMemory() {
+      if (!state.session) {
+        state.session = SessionSchema.parse({
+          id: randomUUID(),
+          projectId: state.project?.id ?? LOBBY_PROJECT_ID,
+          startedAt: new Date().toISOString(),
+          status: 'active',
+        });
+      }
+      const sessionId = state.session.id;
+      if (!state.sessionWm || state.sessionWm.sessionId !== sessionId) {
+        state.sessionWm = emptySessionWorkingMemory(sessionId);
+      }
+      return cloneSessionWorkingMemory(state.sessionWm);
+    },
+    updateSessionWorkingMemory(updater) {
+      if (!state.session) {
+        state.session = SessionSchema.parse({
+          id: randomUUID(),
+          projectId: state.project?.id ?? LOBBY_PROJECT_ID,
+          startedAt: new Date().toISOString(),
+          status: 'active',
+        });
+      }
+      const sessionId = state.session.id;
+      const base =
+        state.sessionWm && state.sessionWm.sessionId === sessionId
+          ? cloneSessionWorkingMemory(state.sessionWm)
+          : emptySessionWorkingMemory(sessionId);
+      const next = updater(base);
+      state.sessionWm = cloneSessionWorkingMemory(next);
+      return cloneSessionWorkingMemory(state.sessionWm);
+    },
+    sessionResultPanels() {
+      return state.resultPanels.map((p) => structuredClone(p));
+    },
+    pushSessionResultPanel(panel) {
+      state.resultPanels = [...state.resultPanels, structuredClone(panel)].slice(
+        -MAX_RESULT_PANELS,
+      );
+    },
+    setSessionResultPanels(panels) {
+      state.resultPanels = panels.slice(0, MAX_RESULT_PANELS).map((p) => structuredClone(p));
+    },
+    clearSessionResultPanels() {
+      state.resultPanels = [];
+    },
+    activeProposalFolder() {
+      return state.activeProposal
+        ? { folder: state.activeProposal.folder, slug: state.activeProposal.slug }
+        : undefined;
+    },
+    setActiveProposalFolder(folder, slug) {
+      state.activeProposal = { folder, slug };
+    },
+    clearActiveProposalFolder() {
+      state.activeProposal = undefined;
     },
     appendAudit(partial) {
       const entry = AuditEntrySchema.parse({

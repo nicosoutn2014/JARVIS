@@ -49,9 +49,22 @@ must never be able to add up to arbitrary execution outside the project.
 | Approve for session | Store a scope receipt until session end                |
 | Reject / Cancel     | Tool returns `denied`; chat continues with that result |
 
+Desktop puts **Approve for session** first for reversible level ≤ 1 requests.
+
+## Ops dig-in auto-approve
+
+Jarvis / Stats calling read-only `mongo_query`, `mongo_schema`, or
+`cloudwatch_logs` skips the UI (`ops_dig_in_read`) — secrets/AWS are already
+project-scoped. Other agents still prompt. Action summaries are short
+(`Mongo find bookings · sort createdAt:-1 · limit 1`), not the tool description.
+
 Session receipts widen a nested file to its parent directory
 (`write:src/a.ts` → `write:src/**`). A file at the project root keeps its exact
 scope, so a session approval never silently grants the whole project.
+
+For **`browser_session`**, Approve for session widens one page to all public
+URLs of that scheme (`browser:https://example.com/a` → `browser:https://**`)
+so Web research does not re-prompt per page. Non-http(s) stays denied.
 
 ## Known limits
 

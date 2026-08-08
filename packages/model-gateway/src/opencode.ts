@@ -35,6 +35,29 @@ export function resolveOpenCodeTemperature(model: string, profileTemperature: nu
   return profileTemperature;
 }
 
+/** Transient gateway failures worth retrying (Go capacity / rate limits). */
+export function isRetryableOpenCodeStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+const OPENCODE_HTTP_RETRIES = 3;
+const OPENCODE_RETRY_BASE_MS = 800;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? new Error('aborted'));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error('aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 interface OpenAiMessage {
   role: string;
   content?: string | null;
@@ -45,10 +68,16 @@ interface OpenAiMessage {
   }>;
   tool_call_id?: string;
   name?: string;
+  /** DeepSeek V4 thinking mode — required on assistant turns after tool calls. */
+  reasoning_content?: string;
 }
 
 interface StreamChoiceDelta {
   content?: string | null;
+  /** Official DeepSeek / OpenCode Zen field. */
+  reasoning_content?: string | null;
+  /** Some gateways use `reasoning` instead. */
+  reasoning?: string | null;
   tool_calls?: Array<{
     index: number;
     id?: string;
@@ -56,9 +85,34 @@ interface StreamChoiceDelta {
   }>;
 }
 
+/**
+ * DeepSeek V4 (incl. `*-free` on OpenCode Zen) enables thinking by default.
+ * After a tool call, every subsequent request must echo `reasoning_content`
+ * on those assistant messages or the upstream returns 400.
+ */
+export function needsDeepseekReasoningContent(model: string): boolean {
+  return /deepseek/i.test(model);
+}
+
+function deltaReasoningText(delta: StreamChoiceDelta): string | undefined {
+  if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+    return delta.reasoning_content;
+  }
+  if (typeof delta.reasoning === 'string' && delta.reasoning.length > 0) {
+    return delta.reasoning;
+  }
+  return undefined;
+}
+
 interface StreamChunk {
   choices?: Array<{
     delta?: StreamChoiceDelta;
+    /** Some gateways emit a full message on the terminal chunk. */
+    message?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+    };
     finish_reason?: string | null;
   }>;
   usage?: {
@@ -90,7 +144,26 @@ function mergeSystemMessages(messages: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
-function toOpenAiMessages(messages: ChatMessage[]): OpenAiMessage[] {
+/**
+ * OpenCode Go / Kimi reject assistant turns with empty content
+ * (`must not be empty`), including some paths where OpenAI allows `null`
+ * alongside tool_calls. Always send a non-empty content string.
+ */
+export function assistantContentForOpenCode(
+  content: string,
+  hasToolCalls: boolean,
+): string {
+  if (content.trim() !== '') return content;
+  // Tool-only turn: a single space keeps the schema happy without showing text.
+  // Plain empty assistant (e.g. nudge scaffolding) needs a visible placeholder.
+  return hasToolCalls ? ' ' : '(continuing)';
+}
+
+export function toOpenAiMessages(
+  messages: ChatMessage[],
+  options?: { roundTripReasoning?: boolean },
+): OpenAiMessage[] {
+  const roundTripReasoning = options?.roundTripReasoning === true;
   return mergeSystemMessages(messages).map((m) => {
     if (m.role === 'tool') {
       return {
@@ -104,8 +177,7 @@ function toOpenAiMessages(messages: ChatMessage[]): OpenAiMessage[] {
     if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
       return {
         role: 'assistant',
-        // Content may be empty when the turn is purely tool calls.
-        content: m.content === '' ? null : m.content,
+        content: assistantContentForOpenCode(m.content, true),
         tool_calls: m.toolCalls.map((c) => ({
           id: c.id,
           type: 'function' as const,
@@ -116,6 +188,18 @@ function toOpenAiMessages(messages: ChatMessage[]): OpenAiMessage[] {
               typeof c.arguments === 'string' ? c.arguments : JSON.stringify(c.arguments ?? {}),
           },
         })),
+        // Empty string satisfies the presence check when the stream never
+        // emitted reasoning (or capture missed it); prefer captured text.
+        ...(roundTripReasoning ? { reasoning_content: m.reasoningContent ?? '' } : {}),
+      };
+    }
+    if (m.role === 'assistant') {
+      return {
+        role: 'assistant',
+        content: assistantContentForOpenCode(m.content, false),
+        ...(roundTripReasoning && m.reasoningContent !== undefined
+          ? { reasoning_content: m.reasoningContent }
+          : {}),
       };
     }
     return { role: m.role, content: m.content };
@@ -211,9 +295,10 @@ export class OpenCodeProvider implements ModelProvider {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const baseUrl = this.endpointFor(profile);
 
+    const roundTripReasoning = needsDeepseekReasoningContent(profile.model);
     const body = {
       model: profile.model,
-      messages: toOpenAiMessages(request.messages),
+      messages: toOpenAiMessages(request.messages, { roundTripReasoning }),
       stream: true,
       stream_options: { include_usage: true },
       temperature: resolveOpenCodeTemperature(profile.model, profile.temperature),
@@ -256,22 +341,49 @@ export class OpenCodeProvider implements ModelProvider {
     };
 
     try {
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+      const payload = JSON.stringify(body);
+      let res: Response | undefined;
+      let lastStatus = 0;
+      let lastBody = '';
+      for (let attempt = 0; attempt <= OPENCODE_HTTP_RETRIES; attempt++) {
+        if (controller.signal.aborted) break;
+        res = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${this.apiKey}`,
+          },
+          body: payload,
+          signal: controller.signal,
+        });
+        if (res.ok && res.body) break;
+        lastStatus = res.status;
+        lastBody = await res.text().catch(() => '');
+        const retryable = isRetryableOpenCodeStatus(res.status);
+        if (!retryable || attempt === OPENCODE_HTTP_RETRIES) {
+          const hint =
+            res.status === 503 || res.status === 429
+              ? ' (transient Go capacity/rate-limit after retries — try again shortly)'
+              : '';
+          yield {
+            type: 'error',
+            code: 'opencode_http',
+            message:
+              `OpenCode chat failed (${String(res.status)}) after ${String(attempt + 1)} attempt(s)` +
+              ` ~${String(Math.round(payload.length / 1024))}KB: ${lastBody.slice(0, 300)}${hint}`,
+          };
+          yield { type: 'done', finishReason: 'error' };
+          return;
+        }
+        const delay = OPENCODE_RETRY_BASE_MS * 2 ** attempt;
+        await sleep(delay, controller.signal);
+      }
 
-      if (!res.ok || !res.body) {
-        const text = await res.text().catch(() => '');
+      if (!res?.ok || !res.body) {
         yield {
           type: 'error',
           code: 'opencode_http',
-          message: `OpenCode chat failed (${res.status}): ${text.slice(0, 400)}`,
+          message: `OpenCode chat failed (${String(lastStatus)}): ${lastBody.slice(0, 400)}`,
         };
         yield { type: 'done', finishReason: 'error' };
         return;
@@ -321,6 +433,15 @@ export class OpenCodeProvider implements ModelProvider {
           const delta = choice.delta;
           if (delta?.content) {
             yield { type: 'text.delta', text: delta.content };
+          }
+          const reasoning = delta ? deltaReasoningText(delta) : undefined;
+          if (reasoning !== undefined) {
+            yield { type: 'reasoning.delta', text: reasoning };
+          } else if (choice.message) {
+            const fromMessage = deltaReasoningText(choice.message);
+            if (fromMessage !== undefined) {
+              yield { type: 'reasoning.delta', text: fromMessage };
+            }
           }
           if (delta?.tool_calls) {
             for (const tc of delta.tool_calls) {

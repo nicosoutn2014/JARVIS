@@ -7,11 +7,16 @@ import {
 } from '../autonomy/brief-speak.js';
 import { localClockParts } from '../autonomy/quiet-hours.js';
 import type { RegisteredTool } from './types.js';
+import { emitResultPanelEvent } from './present-result.js';
+import { shouldCollectForRefresh } from '../stats/freshness.js';
 
 export const OpsBriefInputSchema = z.object({
   /** true = wake/schedule (anti-spam); false = user asked explicitly. */
   unsolicited: z.boolean().default(false),
-  /** Refresh stats collectors when snapshot missing/stale. */
+  /**
+   * Force collectors. Prefer false — “pull up / brief me” should read the
+   * latest snapshot. Soft-ignored when a snapshot is fresher than ~10 min.
+   */
   refresh: z.boolean().default(false),
   /** Emit stats HUD brief cards. */
   emitHud: z.boolean().default(true),
@@ -32,7 +37,10 @@ export const OpsBriefOutputSchema = z.object({
 export const opsBriefDeclaration: ToolDeclaration = {
   name: 'ops_brief',
   description:
-    'Ops briefing ritual: board slice + autonomous ledger (“while you were away”) + optional unread mail offer. Call on “brief me” / morning brief without asking yes/no. Sets HUD + marks ledger briefed.',
+    'Ops briefing ritual: board slice + autonomous ledger (“while you were away”) + optional unread mail offer. ' +
+    'Call on “brief me” / “pull up the stats” / morning brief without asking yes/no. ' +
+    'Prefer refresh=false — reads the latest snapshot (background job may already have collected). ' +
+    'refresh=true only when the user says refresh/now/update or the snapshot is missing/stale. Sets HUD + marks ledger briefed.',
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 120_000,
@@ -71,12 +79,12 @@ export const opsBriefTool: RegisteredTool<typeof OpsBriefInputSchema, typeof Ops
         };
       }
 
-      // Soft wake always wants a fresh board; explicit asks refresh when asked.
-      if (input.refresh || input.unsolicited) {
-        await stats.collectNow();
-      }
+      // Prefer the latest snapshot. Collect only when missing, or when
+      // refresh/unsolicited asks and the snapshot is older than the fresh window
+      // (avoids re-running collectors right after the background job).
       let view = stats.getView();
-      if (!view) {
+      const wantsRefresh = input.refresh || input.unsolicited;
+      if (!view || (wantsRefresh && shouldCollectForRefresh(view.collectedAt))) {
         await stats.collectNow();
         view = stats.getView();
       }
@@ -93,6 +101,9 @@ export const opsBriefTool: RegisteredTool<typeof OpsBriefInputSchema, typeof Ops
       if (input.emitHud) {
         stats.markBriefed();
         stats.emitBriefHud();
+        // Clear dig-in Result dock so brief cards are not competing with an old table.
+        ctx.store.clearSessionResultPanels();
+        emitResultPanelEvent(ctx, { type: 'result.panel.clear' });
       }
       if (auto) {
         auto.emitHud(autonomy.hudLines);

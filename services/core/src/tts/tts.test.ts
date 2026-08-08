@@ -142,6 +142,26 @@ describe('TtsRuntime', () => {
     expect(order.join(',')).toBe('start,done,start,done');
   });
 
+  it('broadcast:false keeps events off the bus (HTTP speak path)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-tts-'));
+    leftovers.push(dir);
+    const tts = await createTtsRuntime({ forceMock: true, dataDir: dir });
+    let busStarts = 0;
+    const unsub = tts.subscribe((ev) => {
+      if (ev.type === 'tts.started') busStarts += 1;
+    });
+    let iterStarts = 0;
+    for await (const ev of tts.speak(
+      { text: 'Only the iterator should hear this.' },
+      { broadcast: false },
+    )) {
+      if (ev.type === 'tts.started') iterStarts += 1;
+    }
+    unsub();
+    expect(iterStarts).toBe(1);
+    expect(busStarts).toBe(0);
+  });
+
   it('clearPending drops queued jobs without cutting the current one', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-tts-'));
     leftovers.push(dir);

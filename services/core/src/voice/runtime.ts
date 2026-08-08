@@ -116,6 +116,9 @@ export async function createVoiceRuntime(
       if (utterance.language === 'es' || utterance.language === 'en') {
         options.store.setLastVoiceLanguage(utterance.language);
       }
+      // Persist before the desktop sees the event / flips to thinking, so a
+      // refreshHistory on thinking already includes the user line.
+      options.store.appendUserMessage(utterance.text);
       emit({ type: 'voice.transcript', utterance });
       emit({ type: 'voice.timing', timings: utterance.timings });
     },
@@ -382,6 +385,13 @@ async function thinkAndSpeak(args: {
 
   const cues = createVoiceCueController(tts);
 
+  // User line was staged in onUtterance — strip it so runChat does not double it.
+  const staged = store.chatHistory();
+  const historyForModel =
+    staged.at(-1)?.role === 'user' && staged.at(-1)?.content === userMessage
+      ? staged.slice(0, -1)
+      : staged;
+
   const signal = new AbortController().signal;
   let answer = '';
   try {
@@ -394,7 +404,7 @@ async function thinkAndSpeak(args: {
       resolveProfile: (id) => model.resolveProfile(id),
       userMessage,
       ephemeralSystem,
-      history: store.chatHistory(),
+      history: historyForModel,
       signal,
       permissions,
     })) {
@@ -419,7 +429,11 @@ async function thinkAndSpeak(args: {
         ev.type === 'brain.indexed' ||
         ev.type === 'brain.invalidated' ||
         ev.type === 'agent.delegated' ||
-        ev.type === 'agent.completed'
+        ev.type === 'agent.completed' ||
+        // present_result prefers onEvent over store.emitEvent — forward here
+        // so voice WS still paints the HUD without a second store fan-out.
+        ev.type === 'result.panel' ||
+        ev.type === 'result.panel.clear'
       ) {
         emit(ev);
       }
@@ -465,7 +479,10 @@ async function thinkAndSpeak(args: {
   }
 
   if (answer.trim() !== '') {
-    store.appendChatTurn(userMessage, answer);
+    store.appendAssistantNotice(answer);
+  } else {
+    // Keep prior behavior: a silent/cancelled turn does not leave a lone user line.
+    store.dropTrailingUnansweredUser();
   }
   if (answer.trim() === '') return { thinkMs };
 

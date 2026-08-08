@@ -18,3 +18,5 @@ export * from './dossier.js';
 export * from './background-job.js';
 export * from './autonomy.js';
 export * from './conversation.js';
+export * from './session-wm.js';
+export * from './result-panel.js';

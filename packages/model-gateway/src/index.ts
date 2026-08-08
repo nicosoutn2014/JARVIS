@@ -8,6 +8,9 @@ export {
   DEFAULT_OPENCODE_BASE_URL,
   OPENCODE_GO_BASE_URL,
   OPENCODE_ZEN_BASE_URL,
+  assistantContentForOpenCode,
+  needsDeepseekReasoningContent,
+  toOpenAiMessages,
 } from './opencode.js';
 export type { OpenCodeProviderOptions } from './opencode.js';
 export { RoutingModelProvider } from './routing.js';

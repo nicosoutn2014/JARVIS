@@ -69,6 +69,30 @@ function parseFrontmatter(raw: string, file: string): AgentPrompt {
 const cache = new Map<string, AgentPrompt>();
 let specialistContractCache: AgentPrompt | undefined;
 
+/** @internal — tests that swap JARVIS_AGENTS_DIR must clear between cases. */
+export function clearAgentPromptCache(): void {
+  cache.clear();
+  specialistContractCache = undefined;
+}
+
+/**
+ * Optional thin orientation file (infra + Mongo/TZ dig-in rules).
+ * Appended for Jarvis and Stats — both dig into ClickNChef Mongo.
+ * Missing file is fine — discovery tools + brain remain the source of truth.
+ */
+function appendDomainOrientation(agentsDir: string, id: string, body: string): string {
+  if (id !== 'jarvis' && id !== 'stats') return body;
+  // Shared ClickNChef orientation lives next to Jarvis; Stats reuses it.
+  const domainFile = path.join(agentsDir, 'jarvis', 'domain-clicknchef.md');
+  try {
+    const domain = readFileSync(domainFile, 'utf8').trim();
+    if (domain === '') return body;
+    return `${body}\n\n---\n\n${domain}`;
+  } catch {
+    return body;
+  }
+}
+
 /**
  * Load an agent's system prompt from `agents/<id>/system.md`.
  * Throws rather than falling back: an agent without its prompt is an agent
@@ -78,7 +102,8 @@ export function loadAgentPrompt(id: string): AgentPrompt {
   const cached = cache.get(id);
   if (cached) return cached;
 
-  const file = path.join(findAgentsDir(), id, 'system.md');
+  const agentsDir = findAgentsDir();
+  const file = path.join(agentsDir, id, 'system.md');
   let raw: string;
   try {
     raw = readFileSync(file, 'utf8');
@@ -89,8 +114,12 @@ export function loadAgentPrompt(id: string): AgentPrompt {
   if (prompt.id !== id) {
     throw new Error(`${file}: frontmatter id "${prompt.id}" does not match directory "${id}"`);
   }
-  cache.set(id, prompt);
-  return prompt;
+  const withDomain = {
+    ...prompt,
+    body: appendDomainOrientation(agentsDir, id, prompt.body),
+  };
+  cache.set(id, withDomain);
+  return withDomain;
 }
 
 /**

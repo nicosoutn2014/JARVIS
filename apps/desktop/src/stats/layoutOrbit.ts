@@ -1,5 +1,18 @@
 export type OrbitPoint = { x: number; y: number };
 
+export type LayoutOrbitOptions = {
+  /**
+   * Slot index of the first item in a shared ellipse (stats + result chips).
+   * Default 0. Use so independent HUDs do not both claim slot 0.
+   */
+  offset?: number;
+  /**
+   * Total slots on the shared ellipse. Defaults to `offset + count`.
+   * Step angle uses this so mixed HUD families share one ring.
+   */
+  total?: number;
+};
+
 /** Top-left stage band reserved for the agent roster (percent of stage). */
 const ROSTER_MAX_X = 28;
 const ROSTER_MAX_Y = 40;
@@ -16,12 +29,22 @@ function clampPad(v: number): number {
 }
 
 /**
- * Place N HUD cards on an ellipse around the stage center (orb).
+ * Place `count` HUD cards on an ellipse around the stage center (orb).
  * Angles: 0° = top, clockwise. Starts upper-right and fans out.
  * Skips the top-left roster zone by rotating candidates.
+ *
+ * Pass `offset` / `total` when multiple HUDs (stats + result chips) share the
+ * same ring — otherwise each family starts at slot 0 and overlaps.
  */
-export function layoutOrbit(n: number, stageW: number, stageH: number): OrbitPoint[] {
-  if (n <= 0) return [];
+export function layoutOrbit(
+  count: number,
+  stageW: number,
+  stageH: number,
+  options?: LayoutOrbitOptions,
+): OrbitPoint[] {
+  if (count <= 0) return [];
+  const offset = Math.max(0, options?.offset ?? 0);
+  const total = Math.max(count + offset, options?.total ?? count + offset, 1);
   const cx = 50;
   const cy = 50;
   // ~55% of the shorter side, expressed as % of each axis via elliptical radii.
@@ -33,13 +56,13 @@ export function layoutOrbit(n: number, stageW: number, stageH: number): OrbitPoi
   // Prefer upper-right first; leave a gap on the NW roster side.
   const startDeg = 28;
   const spanDeg = 300; // leave ~60° gap over roster (roughly 300–360 / 0–28)
-  const step = n === 1 ? 0 : spanDeg / n;
+  const step = total <= 1 ? 0 : spanDeg / total;
 
   const points: OrbitPoint[] = [];
-  for (let i = 0; i < n; i += 1) {
+  for (let i = 0; i < count; i += 1) {
     let placed: OrbitPoint | undefined;
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      const deg = startDeg + i * step + attempt * 18;
+      const deg = startDeg + (offset + i) * step + attempt * 18;
       const rad = (deg * Math.PI) / 180;
       const x = clampPad(cx + rx * Math.sin(rad));
       const y = clampPad(cy - ry * Math.cos(rad));

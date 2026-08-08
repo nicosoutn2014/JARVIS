@@ -21,4 +21,16 @@ describe('layoutOrbit', () => {
       expect(isInRosterZoneForTest(p.x, p.y)).toBe(false);
     }
   });
+
+  it('shares one ellipse across HUD families via offset/total', () => {
+    const stats = layoutOrbit(3, 1000, 800, { offset: 0, total: 4 });
+    const results = layoutOrbit(1, 1000, 800, { offset: 3, total: 4 });
+    expect(stats).toHaveLength(3);
+    expect(results).toHaveLength(1);
+    // First result chip must not sit on the first stats card.
+    expect(results[0]).not.toEqual(stats[0]);
+    const all = [...stats, ...results];
+    const keys = all.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`);
+    expect(new Set(keys).size).toBe(4);
+  });
 });

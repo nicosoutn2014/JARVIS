@@ -46,6 +46,13 @@ export async function selectProject(
     status: 'active',
   });
 
+  try {
+    const { flushSessionEpisodicToMemory } = await import('./session-wm/flush.js');
+    await flushSessionEpisodicToMemory(store);
+  } catch {
+    // non-fatal
+  }
+
   store.setProject(project, session);
   void rememberProjectRecent(rootPath, displayName).catch(() => undefined);
 

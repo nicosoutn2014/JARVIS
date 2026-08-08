@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-system-vitals"
+description = "Read host CPU and memory for the stage vitals HUD."
+commands.allow = ["system_vitals"]

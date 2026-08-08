@@ -3,7 +3,10 @@ import { z } from 'zod';
 import type { ToolDeclaration } from '@jarvis/contracts';
 import { loadProjectStatsConfig } from '../stats/config.js';
 import { loadProjectSecrets } from '../stats/secrets.js';
-import { resolveMongoConfig } from '../stats/collectors/mongo-config.js';
+import {
+  formatMongoConnectError,
+  resolveMongoConfig,
+} from '../stats/collectors/mongo-config.js';
 import type { RegisteredTool } from './types.js';
 
 const MAX_FIND = 50;
@@ -31,6 +34,12 @@ export const MongoQueryInputSchema = z.object({
   filter: z.record(z.string(), z.unknown()).optional(),
   /** Projection for find. */
   projection: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * Find sort spec chosen by the model from the ask, e.g. `{ createdAt: -1 }`
+   * (newest first) or `{ createdAt: 1 }` (oldest first). When order matters,
+   * always set this — natural order is not chronological.
+   */
+  sort: z.record(z.string(), z.union([z.literal(1), z.literal(-1)])).optional(),
   /** Aggregation pipeline (aggregate only). */
   pipeline: z.array(z.record(z.string(), z.unknown())).max(MAX_PIPELINE).optional(),
   limit: z.number().int().min(1).max(MAX_FIND).default(20),
@@ -50,7 +59,12 @@ export const mongoQueryDeclaration: ToolDeclaration = {
   name: 'mongo_query',
   description:
     'Read-only MongoDB dig-in (count / find / aggregate) using the project stats Mongo URI. ' +
-    'Use for ad-hoc questions (e.g. how many chefs match a filter). Never writes. ' +
+    'Dates in Mongo are UTC instants — convert America/Argentina/Buenos_Aires calendar windows to UTC $gte/$lt. ' +
+    'Pick the datetime field that matches the ask or board metric (created vs scheduled/event vs updated); ' +
+    'reproduce collector predicates when explaining board figures. ' +
+    'When order matters (latest, oldest, top N, chronological): set find.sort ' +
+    '(1 asc / -1 desc from the ask) or aggregate $sort, then limit — never find+limit alone ' +
+    '(natural order is not chronological). Never writes. ' +
     'Do not put secrets in filter/pipeline. Speak counts and short summaries — do not dump full docs unless asked.',
   requiredLevel: 1,
   reversible: true,
@@ -106,6 +120,38 @@ function sanitizeDoc(doc: Document): Record<string, unknown> {
 
 function spokenCount(collection: string, n: number): string {
   return `${String(n)} document${n === 1 ? '' : 's'} in ${collection}.`;
+}
+
+/** Short permission / audit line — never the long tool description. */
+export function previewMongoQuery(input: unknown): string {
+  if (typeof input !== 'object' || input === null) return 'mongo_query';
+  const action = readField(input, 'action') || 'find';
+  const collection = readField(input, 'collection') || '?';
+  const limitRaw = Reflect.get(input, 'limit');
+  const limit = typeof limitRaw === 'number' && Number.isFinite(limitRaw) ? limitRaw : undefined;
+  const sort = Reflect.get(input, 'sort');
+  const sortBits =
+    typeof sort === 'object' && sort !== null
+      ? Object.entries(sort as Record<string, unknown>)
+          .map(([k, v]) => `${k}:${String(v)}`)
+          .join(',')
+      : '';
+  const parts = [`${action} ${collection}`];
+  if (sortBits) parts.push(`sort ${sortBits}`);
+  if (limit !== undefined) parts.push(`limit ${String(limit)}`);
+  if (action === 'aggregate') {
+    const pipeline = Reflect.get(input, 'pipeline');
+    const n = Array.isArray(pipeline) ? pipeline.length : 0;
+    parts.push(`${String(n)} stage(s)`);
+  } else if (Reflect.get(input, 'filter') !== undefined) {
+    parts.push('with filter');
+  }
+  return parts.join(' · ');
+}
+
+function readField(input: object, field: string): string {
+  const v = Reflect.get(input, field);
+  return typeof v === 'string' ? v : '';
 }
 
 export function createMongoQueryTool(options?: {
@@ -174,11 +220,14 @@ export function createMongoQueryTool(options?: {
         }
 
         if (input.action === 'find') {
-          const cursor = coll.find(filter, {
+          let cursor = coll.find(filter, {
             maxTimeMS: QUERY_TIMEOUT_MS,
             ...(input.projection ? { projection: input.projection as Document } : {}),
           });
-          cursor.limit(input.limit);
+          if (input.sort && Object.keys(input.sort).length > 0) {
+            cursor = cursor.sort(input.sort as Document);
+          }
+          cursor = cursor.limit(input.limit);
           const docs = await cursor.toArray();
           const documents = truncateDocs(docs, input.limit);
           return {
@@ -211,17 +260,12 @@ export function createMongoQueryTool(options?: {
           spokenHint: `Aggregate returned ${String(documents.length)} row(s) from ${input.collection}.`,
         };
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'mongo_query_failed';
-        // Never leak URI or credentials in the error string.
-        const safe = message
-          .replace(/mongodb(\+srv)?:\/\/[^\s'"]+/gi, 'mongodb://***')
-          .slice(0, 240);
         return {
           ok: false,
           action: input.action,
           collection: input.collection,
           documents: [],
-          error: safe,
+          error: formatMongoConnectError(err),
         };
       } finally {
         await client?.close().catch(() => undefined);

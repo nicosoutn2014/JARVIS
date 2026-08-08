@@ -26,6 +26,8 @@ export interface MemoryRuntime {
     query: string,
     options?: { limit?: number; includeGlobal?: boolean },
   ): Promise<MemoryRecord[]>;
+  /** Newest episodic notes for light cross-session recall (Jarvis inject). */
+  listRecentEpisodic(projectRoot: string, limit?: number): Promise<MemoryRecord[]>;
 }
 
 export async function createMemoryRuntime(): Promise<MemoryRuntime> {
@@ -110,6 +112,14 @@ export async function createMemoryRuntime(): Promise<MemoryRuntime> {
         merged.push(m);
       }
       return merged.slice(0, limit);
+    },
+    async listRecentEpisodic(root, limit = 4) {
+      await runtime.ensureProject(root);
+      const scope = projectMemoryScope(root);
+      return project!
+        .list({ scopes: [scope], status: ['active', 'pinned'], limit: Math.max(limit * 3, 12) })
+        .filter((m) => m.kind === 'episodic')
+        .slice(0, limit);
     },
   };
   return runtime;

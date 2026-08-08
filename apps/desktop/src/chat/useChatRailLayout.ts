@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState, type CSSProperties, type PointerEvent
 
 const WIDTH_KEY = 'jarvis.chatRailWidth';
 const FOCUS_KEY = 'jarvis.chatFocus';
-const DEFAULT_WIDTH = 300;
-const MIN_WIDTH = 260;
+const DEFAULT_WIDTH = 380;
+const MIN_WIDTH = 280;
 const MAX_WIDTH = 720;
 
 function readStoredWidth(): number {
   try {
     const n = Number(localStorage.getItem(WIDTH_KEY));
+    // Previous default was 300 — bump once so desktop feels roomier.
+    if (n === 300) return DEFAULT_WIDTH;
     if (Number.isFinite(n) && n >= MIN_WIDTH && n <= MAX_WIDTH) return Math.round(n);
   } catch {
     // ignore

@@ -45,12 +45,43 @@ export {
   previewBrowserSession,
 } from './browser-session.js';
 export {
+  openUrlsTool,
+  createOpenUrlsTool,
+  OpenUrlsInputSchema,
+  OpenUrlsOutputSchema,
+  previewOpenUrls,
+  assertSafeOpenUrl,
+} from './open-urls.js';
+export {
   mongoQueryTool,
   createMongoQueryTool,
   MongoQueryInputSchema,
   MongoQueryOutputSchema,
   assertReadOnlyPipeline,
 } from './mongo-query.js';
+export {
+  mongoSchemaTool,
+  createMongoSchemaTool,
+  MongoSchemaInputSchema,
+  MongoSchemaOutputSchema,
+} from './mongo-schema.js';
+export {
+  presentResultTool,
+  PresentResultInputSchema,
+  PresentResultOutputSchema,
+} from './present-result.js';
+export {
+  saveResultPanelTool,
+  SaveResultPanelInputSchema,
+  SaveResultPanelOutputSchema,
+  serializeResultPanelMarkdown,
+} from './save-result-panel.js';
+export {
+  cloudwatchLogsTool,
+  createCloudwatchLogsTool,
+  CloudWatchLogsInputSchema,
+  CloudWatchLogsOutputSchema,
+} from './cloudwatch-logs.js';
 export {
   saveConversationTool,
   SaveConversationInputSchema,

@@ -30,9 +30,12 @@ export interface ModelRuntime {
  * while Jarvis (or Discovery) uses OpenCode in the same process.
  *
  *   Local (default):  nothing to set — uses Ollama + the `jarvis-local` profile.
- *   Cloud (paid/free): JARVIS_MODEL_PROFILE=opencode-kimi | opencode-deepseek |
- *                      opencode-deepseek-free plus OPENCODE_API_KEY.
+ *   Cloud (paid/free): JARVIS_MODEL_PROFILE=opencode-kimi | opencode-grok |
+ *                      opencode-deepseek | opencode-deepseek-free
+ *                      plus OPENCODE_API_KEY.
  *                      Optional: OPENCODE_BASE_URL, OPENCODE_MODEL.
+ *                      For Jarvis/Coding chat, JARVIS_MODEL_PROFILE also remaps
+ *                      those agents (see harness registry).
  */
 export function createModelRuntime(options?: {
   /** Force a provider id: ollama | mock | opencode. Default from JARVIS_MODEL_PROVIDER, else ollama. */

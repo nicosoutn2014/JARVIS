@@ -4,10 +4,13 @@ import { randomUUID } from 'node:crypto';
 import {
   SavedConversationFileSchema,
   SavedConversationSchema,
+  type ActiveProposalBinding,
   type ChatMessage,
   type Project,
+  type ResultPanel,
   type SavedConversation,
   type SavedConversationSummary,
+  type SessionWorkingMemory,
 } from '@jarvis/contracts';
 import {
   conversationKeyForProject,
@@ -72,6 +75,11 @@ export async function saveCurrentConversation(options: {
   sessionId?: string;
   messages: ChatMessage[];
   title?: string;
+  /** When set, overwrite that pinned conversation instead of creating a new one. */
+  id?: string;
+  workingMemory?: SessionWorkingMemory;
+  resultPanels?: ResultPanel[];
+  activeProposal?: ActiveProposalBinding;
 }): Promise<SavedConversation> {
   const messages = toPersistable(options.messages);
   if (messages.length === 0) {
@@ -80,17 +88,39 @@ export async function saveCurrentConversation(options: {
   const projectKey = conversationKeyForProject(options.project);
   const file = await loadConversationFile(projectKey);
   const now = new Date().toISOString();
+  const existing = options.id
+    ? file.conversations.find((c) => c.id === options.id)
+    : undefined;
+  if (options.id && !existing) {
+    throw new Error('not_found');
+  }
+  const resultPanels =
+    options.resultPanels && options.resultPanels.length > 0
+      ? options.resultPanels.slice(0, 8).map((panel) => ({ panel }))
+      : undefined;
+  // Keep the existing title on update unless the caller passes a new one.
+  const title = resolveTitle(
+    options.messages,
+    options.title?.trim() || existing?.title,
+  );
   const record = SavedConversationSchema.parse({
-    id: randomUUID(),
-    title: resolveTitle(options.messages, options.title),
+    id: existing?.id ?? randomUUID(),
+    title,
     pinned: true,
-    createdAt: now,
+    createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     ...(options.project ? { projectId: options.project.id } : {}),
     ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
     messages,
+    ...(options.workingMemory !== undefined
+      ? { workingMemory: options.workingMemory }
+      : {}),
+    ...(resultPanels !== undefined ? { resultPanels } : {}),
+    ...(options.activeProposal !== undefined
+      ? { activeProposal: options.activeProposal }
+      : {}),
   });
-  // Newest pinned first.
+  // Newest pinned first (updates also bump to the top).
   const next = [record, ...file.conversations.filter((c) => c.id !== record.id)].slice(
     0,
     MAX_SAVED,

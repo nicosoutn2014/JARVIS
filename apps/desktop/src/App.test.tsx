@@ -11,12 +11,15 @@ describe('App', () => {
     expect(html).toContain('Activity');
     expect(html).toContain('Run task');
     expect(html).toContain('Ask Jarvis');
-    expect(html).toContain('focus');
+    expect(html).toContain('Widen chat');
+    expect(html).toContain('Widen chat beside Jarvis');
+    expect(html).not.toContain('chat-focus-scrim');
     expect(html).toContain('Resize chat panel');
     expect(html).toContain('Fase 12');
     expect(html).toContain('Devices (LAN)');
     expect(html).toContain('Voice');
     expect(html).toContain('Mic off');
+    expect(html).toContain('Voice on');
     expect(html).toContain('agent-roster');
     expect(html).toContain('Developer');
     expect(html).toContain('Spec');

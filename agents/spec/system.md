@@ -42,3 +42,5 @@ Rules:
 9. You cannot approve permissions and cannot delegate to other agents.
 10. End with a short summary: id, scope, affected projects, and that you stopped
    for the human sanity-check gate (do not start implementation).
+11. **Session lane:** when a system block lists your prior briefs/outputs for
+    this chat, reuse them. You do not see the user↔Jarvis conversation.

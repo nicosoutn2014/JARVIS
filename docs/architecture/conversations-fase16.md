@@ -10,7 +10,12 @@ context.
 | `{jarvisDataDir}/conversations/{projectKey}.json` | Pinned snapshots per project (`lobby` when unmounted) |
 
 Record: `id`, `title`, `pinned`, timestamps, `messages[]` (user/assistant text
-only, max 40). Newest first; max 24 per project.
+only, max 40), optional `workingMemory` (hierarchical session WM — Jarvis +
+specialist lanes), optional `resultPanels` (Result HUD tables/charts from the
+session). Newest first; max 24 per project.
+
+See [session-wm-fase17.md](./session-wm-fase17.md) and
+[ops-query-panels-fase16.md](./ops-query-panels-fase16.md).
 
 `title` is a short Recents-style summary (model; heuristic fallback) — not the
 raw first user message — unless the client/tool passes an explicit title.
@@ -28,10 +33,12 @@ Tool: `save_conversation` (Jarvis) — same persist path; emits `conversation.sa
 
 ## Resume UX
 
-Desktop click → resume → history reloads → model narrates a short open
-(topic + checkpoint + next-step offer) → TTS speaks it → that open is appended
-as an assistant turn. Fallback heuristic if the model fails. Next chat/voice
-turn already has the full thread via `store.chatHistory()`.
+Desktop click → resume → history + session WM + result panels reload → model
+narrates a short open (topic + checkpoint + next-step offer) → TTS speaks it →
+that open is appended as an assistant turn. Result panels land **minimized** on
+the orbit (click to expand). Fallback heuristic if the model fails. Next
+chat/voice turn already has the full thread via `store.chatHistory()` and the
+restored session working memory.
 
 ## Tool-budget soft-stop
 

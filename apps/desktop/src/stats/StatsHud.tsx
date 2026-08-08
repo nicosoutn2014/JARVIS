@@ -156,6 +156,10 @@ export interface StatsHudProps {
   onClear: () => void;
   onUnfocus: () => void;
   onFocus: (id: string) => void;
+  /** Shared ellipse with Result HUD chips (slot offset into the ring). */
+  orbitOffset?: number;
+  /** Total slots on the shared ellipse (stats + minimized results, …). */
+  orbitTotal?: number;
 }
 
 export function StatsHud(props: StatsHudProps): JSX.Element | null {
@@ -196,7 +200,10 @@ export function StatsHud(props: StatsHudProps): JSX.Element | null {
   const focused = props.focusedId
     ? props.cards.find((c) => c.id === props.focusedId)
     : undefined;
-  const positions = layoutOrbit(orbitCards.length, size.w, size.h);
+  const positions = layoutOrbit(orbitCards.length, size.w, size.h, {
+    offset: props.orbitOffset ?? 0,
+    total: props.orbitTotal ?? orbitCards.length,
+  });
 
   return (
     <div

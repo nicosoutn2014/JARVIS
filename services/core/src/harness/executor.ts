@@ -9,10 +9,18 @@ import type {
 import type { ModelProvider } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
 import { isWriterAgent, loadAgentPrompt, loadSpecialistContract } from '../agents/load.js';
+import {
+  compactMessages,
+  createFoldState,
+  estimateChars,
+  perResultCap,
+} from '../chat/context-budget.js';
 import { extractLeakedToolCalls } from '../chat/leaked-tools.js';
 import { buildProjectContext } from '../chat/system-prompt.js';
 import { modelToolDefinitions } from '../chat/tool-schemas.js';
+import { createToolDedup, dedupableToolNames } from '../chat/tool-dedup.js';
 import type { CoreStore } from '../store.js';
+import { formatAgentLaneForPrompt } from '../session-wm/memory.js';
 import { invokeTool, listToolDeclarations } from '../tools/registry.js';
 import type { ExecutionEvidence } from './verifier.js';
 
@@ -30,6 +38,7 @@ export type ExecutorEvent =
       | { type: 'plan.step.started' }
       | { type: 'plan.step.completed' }
       | { type: 'brain.node.read' }
+      | { type: 'context.compacted' }
     >
   | { type: 'error'; code: string; message: string };
 
@@ -96,7 +105,14 @@ export async function* runAgentExecutor(
     ? 'Your work may be verified on disk against artifacts you claim.'
     : 'Research/analysis agent: no filesystem post-check — your JSON status and summary are the close-out.';
 
-  const messages: ChatMessage[] = [
+  const foldState = createFoldState();
+  const dedup = createToolDedup(dedupableToolNames(declarations));
+  let compactedRounds = 0;
+  const sessionLane = formatAgentLaneForPrompt(
+    options.store.sessionWorkingMemory(),
+    options.agent.id,
+  );
+  let messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
     { role: 'system', content: `${contract.body}\n\n${writerHint}` },
     {
@@ -109,6 +125,7 @@ export async function* runAgentExecutor(
         options.store.stats?.catalogText,
       ),
     },
+    ...(sessionLane !== '' ? [{ role: 'system' as const, content: sessionLane }] : []),
     { role: 'user', content: brief },
   ];
 
@@ -145,6 +162,7 @@ export async function* runAgentExecutor(
 
     const pendingToolCalls: Array<{ id: string; name: string; arguments: unknown }> = [];
     let assistantText = '';
+    let reasoningContent = '';
     let finishReason = 'stop';
 
     for await (const event of options.provider.chat(
@@ -160,6 +178,9 @@ export async function* runAgentExecutor(
       if (event.type === 'text.delta') {
         assistantText += event.text;
         yield { type: 'text.delta', text: event.text };
+      } else if (event.type === 'reasoning.delta') {
+        // DeepSeek thinking — persist for round-trip; do not surface in UI/TTS.
+        reasoningContent += event.text;
       } else if (event.type === 'tool_call') {
         pendingToolCalls.push({
           id: event.call.id,
@@ -210,6 +231,8 @@ export async function* runAgentExecutor(
           agentId: options.agent.id,
           promptVersion: `${prompt.id}@${String(prompt.version)}`,
           step: step + 1,
+          contextChars: estimateChars(messages),
+          compactedRounds,
           ...(evidence.modelError !== undefined ? { modelError: evidence.modelError } : {}),
         },
       });
@@ -224,10 +247,25 @@ export async function* runAgentExecutor(
         name: c.name,
         arguments: c.arguments,
       })),
+      // DeepSeek V4 requires this on assistant+tool_calls turns.
+      reasoningContent,
     });
 
     let stepOk = true;
     for (const call of pendingToolCalls) {
+      // Identical repeat inside this run: replay a trimmed copy. Evidence was
+      // already recorded by the first call, so nothing is counted twice here.
+      const cached = dedup.lookup(call.name, call.arguments);
+      if (cached) {
+        messages.push({
+          role: 'tool',
+          content: cached.payload,
+          toolCallId: call.id,
+          name: call.name,
+        });
+        continue;
+      }
+
       evidence.stepsCompleted += 1;
       evidence.toolNames.push(call.name);
 
@@ -297,12 +335,32 @@ export async function* runAgentExecutor(
               status: invoked.result.status,
               error: invoked.result.error,
             });
+      const capped = truncate(resultPayload, perResultCap(options.profile));
+      dedup.remember(call.name, call.arguments, capped, step + 1);
       messages.push({
         role: 'tool',
-        content: truncate(resultPayload, options.profile.maxContextChars),
+        content: capped,
         toolCallId: call.id,
         name: call.name,
       });
+    }
+
+    // Fold older rounds once the transcript outgrows the window. Whole rounds
+    // only — a `tool` message without its `assistant` tool_calls is an orphan
+    // the gateway rejects.
+    const compacted = compactMessages(messages, {
+      budget: options.profile.maxContextChars,
+      state: foldState,
+    });
+    if (compacted.compactedRounds > 0) {
+      messages = compacted.messages;
+      compactedRounds += compacted.compactedRounds;
+      yield {
+        type: 'context.compacted',
+        rounds: compacted.compactedRounds,
+        totalRounds: compactedRounds,
+        contextChars: estimateChars(messages),
+      };
     }
 
     yield { type: 'plan.step.completed', stepId, title: stepTitle, ok: stepOk };

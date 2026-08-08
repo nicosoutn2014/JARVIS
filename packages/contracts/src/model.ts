@@ -65,6 +65,12 @@ export const ChatMessageSchema = z.object({
   toolCallId: z.string().optional(),
   toolCalls: z.array(ModelToolCallSchema).optional(),
   name: z.string().optional(),
+  /**
+   * DeepSeek V4 thinking mode: assistant turns that issued tool_calls must
+   * round-trip `reasoning_content` on every subsequent request or the API
+   * returns 400. Captured from stream deltas; echoed by OpenCodeProvider.
+   */
+  reasoningContent: z.string().optional(),
 });
 
 export const ChatRequestSchema = z.object({
@@ -81,6 +87,8 @@ export const ChatRequestSchema = z.object({
  */
 export const ChatEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text.delta'), text: z.string() }),
+  /** Thinking-mode chain-of-thought (DeepSeek `reasoning_content`); not shown in chat. */
+  z.object({ type: z.literal('reasoning.delta'), text: z.string() }),
   z.object({ type: z.literal('tool_call'), call: ModelToolCallSchema }),
   z.object({
     type: z.literal('usage'),

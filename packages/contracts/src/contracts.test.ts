@@ -5,6 +5,7 @@ import {
   PermissionReceiptSchema,
   PermissionRequestSchema,
   ProjectSchema,
+  ResultPanelSchema,
   SessionSchema,
   ToolCallSchema,
   ToolResultSchema,
@@ -216,5 +217,71 @@ describe('JarvisEventSchema', () => {
         },
       }).type,
     ).toBe('voice.transcript');
+  });
+
+  it('accepts result.panel and result.panel.clear', () => {
+    expect(
+      JarvisEventSchema.parse({
+        type: 'result.panel',
+        panel: {
+          kind: 'table',
+          title: 'Sample',
+          columns: ['A'],
+          rows: [['1']],
+        },
+      }).type,
+    ).toBe('result.panel');
+    expect(JarvisEventSchema.parse({ type: 'result.panel.clear' }).type).toBe(
+      'result.panel.clear',
+    );
+  });
+});
+
+describe('ResultPanelSchema', () => {
+  it('requires matching columns/rows for tables', () => {
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'table',
+        title: 'T',
+        columns: ['A', 'B'],
+        rows: [['1']],
+      }).success,
+    ).toBe(false);
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'markdown',
+        title: 'Note',
+        body: 'Hello',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('accepts diagram and mockup panels', () => {
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'diagram',
+        title: 'Flow',
+        source: 'flowchart TD\n  A-->B',
+      }).success,
+    ).toBe(true);
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'diagram',
+        title: 'Flow',
+      }).success,
+    ).toBe(false);
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'mockup',
+        title: 'Review screen',
+        html: '<div class="phone">Hi</div>',
+      }).success,
+    ).toBe(true);
+    expect(
+      ResultPanelSchema.safeParse({
+        kind: 'mockup',
+        title: 'Review screen',
+      }).success,
+    ).toBe(false);
   });
 });

@@ -3,7 +3,14 @@ import type { ChatMessage } from '@jarvis/contracts';
 const DEFAULT_MAX_CHARS = 3_500;
 const PER_FINDING_CHARS = 480;
 
-function compactFinding(text: string, maxChars: number): string {
+/**
+ * Marks a compacted-findings block (see `context-budget.ts`). Lives here so the
+ * checkpoint can recognise one without importing the compactor, which already
+ * depends on this module.
+ */
+export const FOLDED_MARKER = 'compacted_findings';
+
+export function compactFinding(text: string, maxChars: number): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   if (oneLine.length <= maxChars) return oneLine;
   return `${oneLine.slice(0, maxChars - 1)}…`;
@@ -23,12 +30,16 @@ export function buildToolRoundCheckpoint(options: {
   const budget = options.maxChars ?? DEFAULT_MAX_CHARS;
   const findings: Array<{ name: string; body: string }> = [];
   for (const m of options.messages) {
-    if (m.role !== 'tool') continue;
+    // Compacted blocks carry the evidence of rounds whose raw tool messages are
+    // already gone, so the checkpoint has to read them too or a long dig-in
+    // reports only its last few rounds.
+    const folded = m.role === 'system' && m.name === FOLDED_MARKER;
+    if (m.role !== 'tool' && !folded) continue;
     const body = m.content.trim();
     if (body === '') continue;
     findings.push({
-      name: (m.name ?? 'tool').trim() || 'tool',
-      body: compactFinding(body, PER_FINDING_CHARS),
+      name: folded ? 'compacted' : (m.name ?? 'tool').trim() || 'tool',
+      body: compactFinding(body, folded ? budget : PER_FINDING_CHARS),
     });
   }
 

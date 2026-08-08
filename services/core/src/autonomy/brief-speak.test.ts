@@ -63,7 +63,7 @@ describe('brief-speak', () => {
     } as Pick<StatsSnapshotView, 'metrics' | 'comparisons' | 'concepts'>;
 
     const lines = formatBoardSpoken(view, 3);
-    expect(lines[0]).toMatch(/12 bookings today.*20% vs yesterday/);
+    expect(lines[0]).toMatch(/12 bookings created today.*20% vs yesterday/);
     expect(lines[1]).toMatch(/Revenue \$4,500 today/);
   });
 

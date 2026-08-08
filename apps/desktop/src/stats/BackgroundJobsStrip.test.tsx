@@ -41,4 +41,21 @@ describe('BackgroundJobsStrip', () => {
     expect(html).toContain('data-status="running"');
     expect(html).toContain('running…');
   });
+
+  it('stays hidden with neither jobs nor context pressure', () => {
+    expect(renderToStaticMarkup(<BackgroundJobsStrip jobs={[]} nowMs={now} />)).toBe('');
+  });
+
+  // The strip is the meter's home, so an empty job list must not hide it.
+  it('renders the context meter with no jobs at all', () => {
+    const html = renderToStaticMarkup(
+      <BackgroundJobsStrip
+        jobs={[]}
+        nowMs={now}
+        context={{ contextChars: 24_000, budget: 48_000 }}
+      />,
+    );
+    expect(html).toContain('context-meter');
+    expect(html).toContain('24.0k / 48.0k ctx');
+  });
 });

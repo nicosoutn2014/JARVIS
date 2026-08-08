@@ -484,6 +484,32 @@ export function createJobRuntime(store: CoreStore): JobRuntime {
             } catch {
               // non-fatal
             }
+            try {
+              const {
+                appendAgentEntry,
+                appendJarvisEntry,
+                buildDelegateResultEntry,
+              } = await import('../session-wm/memory.js');
+              const bodyParts = [
+                noticeSummary,
+                ...(specialistResult?.artifacts ?? []).slice(0, 8),
+                ...(specialistResult?.sources ?? []).slice(0, 8),
+              ];
+              const { agent: agentEntry, jarvisMirror } = buildDelegateResultEntry({
+                agentId: input.agent.id,
+                goal: input.goal,
+                summary: noticeSummary,
+                body: bodyParts.join('\n'),
+                jobId: job.id,
+              });
+              store.updateSessionWorkingMemory((wm) => {
+                let next = appendAgentEntry(wm, input.agent.id, agentEntry);
+                next = appendJarvisEntry(next, jarvisMirror);
+                return next;
+              });
+            } catch {
+              // non-fatal
+            }
           }
 
           store.appendAssistantNotice(notice);

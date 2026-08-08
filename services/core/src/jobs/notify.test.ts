@@ -81,6 +81,24 @@ describe('jobCompletionNotice', () => {
     expect(notice.endsWith('…')).toBe(false);
     expect(notice).not.toMatch(/4 of…$/);
   });
+
+  it('does not clip a multi-article web summary mid-title', () => {
+    const long =
+      'Found the latest news on unified AI systems and opened the 4 most ' +
+      "relevant articles in your browser: Amida's DataLoom unified data " +
+      "intelligence platform, LEO Technologies' Verus ION agentic AI, " +
+      'unified AI oversight in health systems, and Forbes on the rise of ' +
+      'the unified data platform.';
+    const notice = jobCompletionNotice({
+      agentId: 'web',
+      ok: true,
+      summary: long,
+    });
+    expect(notice).toMatch(/^Web is back\./);
+    expect(notice).toContain('Forbes');
+    expect(notice).toContain('unified data platform');
+    expect(notice.endsWith('…')).toBe(false);
+  });
 });
 
 describe('truncateSpoken', () => {

@@ -11,7 +11,44 @@ import {
   reserveSpecFeatureFolder,
   resolveSpecPathBrief,
 } from '../project/spec-folder.js';
+import type { CoreStore } from '../store.js';
+import {
+  appendAgentEntry,
+  appendJarvisEntry,
+  buildDelegateBriefEntry,
+  buildDelegateResultEntry,
+} from '../session-wm/memory.js';
 import type { RegisteredTool } from './types.js';
+
+function recordDelegateBrief(
+  store: CoreStore,
+  options: { agentId: string; goal: string; context?: string; jobId?: string },
+): void {
+  const { agent, jarvisNote } = buildDelegateBriefEntry(options);
+  store.updateSessionWorkingMemory((wm) => {
+    let next = appendAgentEntry(wm, options.agentId, agent);
+    next = appendJarvisEntry(next, jarvisNote);
+    return next;
+  });
+}
+
+function recordDelegateResult(
+  store: CoreStore,
+  options: {
+    agentId: string;
+    goal: string;
+    summary: string;
+    body?: string;
+    jobId?: string;
+  },
+): void {
+  const { agent, jarvisMirror } = buildDelegateResultEntry(options);
+  store.updateSessionWorkingMemory((wm) => {
+    let next = appendAgentEntry(wm, options.agentId, agent);
+    next = appendJarvisEntry(next, jarvisMirror);
+    return next;
+  });
+}
 
 /** Agents that touch existing specs — inject resolved FEAT folder paths. */
 const SPEC_PATH_INJECT_AGENTS = new Set([
@@ -177,6 +214,12 @@ export const delegateTool: RegisteredTool<
         throw new Error('jobs_unavailable: job runtime not configured');
       }
       try {
+        // Brief must land before start() — the executor reads the agent lane immediately.
+        recordDelegateBrief(ctx.store, {
+          agentId,
+          goal: input.goal,
+          ...(context !== undefined ? { context } : {}),
+        });
         const job = jobs.start({
           agent,
           goal: input.goal,
@@ -221,6 +264,11 @@ export const delegateTool: RegisteredTool<
     }
 
     // sync path (debug / tests)
+    recordDelegateBrief(ctx.store, {
+      agentId,
+      goal: input.goal,
+      ...(context !== undefined ? { context } : {}),
+    });
     const profile = ctx.harness.resolveProfile(agent.modelProfileId);
     const plan = TaskPlanSchema.parse({
       goal: input.goal,
@@ -303,6 +351,15 @@ export const delegateTool: RegisteredTool<
       ok,
       summary: excerpt(summary, 240),
     });
+
+    if (ok) {
+      recordDelegateResult(ctx.store, {
+        agentId,
+        goal: input.goal,
+        summary: excerpt(summary, 400),
+        body: excerpt(summary, 2_500),
+      });
+    }
 
     return DelegateOutputSchema.parse({
       agentId,

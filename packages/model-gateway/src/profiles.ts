@@ -48,6 +48,22 @@ export const DEFAULT_PROFILES: readonly ModelProfile[] = [
     keepAlive: '0',
   }),
   ModelProfileSchema.parse({
+    id: 'opencode-grok',
+    displayName: 'Grok 4.5 (OpenCode Go)',
+    // Go subscription — xAI Grok 4.5 (model id `grok-4.5`). Tighter Go rate
+    // limits than Kimi (~120 req / 5h); opt in with JARVIS_MODEL_PROFILE.
+    model: 'grok-4.5',
+    provider: 'opencode',
+    baseUrl: OPENCODE_GO_BASE_URL,
+    temperature: 0.2,
+    maxContextChars: 64_000,
+    numCtx: 65_536,
+    timeoutMs: 180_000,
+    supportsTools: true,
+    think: false,
+    keepAlive: '0',
+  }),
+  ModelProfileSchema.parse({
     id: 'opencode-deepseek',
     displayName: 'DeepSeek Flash (OpenCode Go)',
     // Paid Flash on Go quotas (when free Zen is unavailable / you want Go routing).

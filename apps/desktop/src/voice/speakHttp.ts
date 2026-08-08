@@ -4,8 +4,9 @@ const CORE_BASE = 'http://127.0.0.1:4820';
 
 /**
  * Speak via POST /v1/tts/speak (NDJSON) into the local PCM player.
- * Used when the voice WebSocket is not connected (mic off) so system cues
- * (project ready, job done) are still audible.
+ * Core keeps those events off the TTS bus (`broadcast: false`) so a mic-on
+ * WebSocket does not play the same PCM a second time. Also used when the
+ * voice socket is down (mic off) for system cues.
  */
 export async function speakViaHttp(
   text: string,
@@ -67,6 +68,15 @@ export async function speakViaHttp(
         }
       }
     }
+  } catch (err: unknown) {
+    if (
+      options?.signal?.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      player.stop();
+    }
+    throw err;
   } finally {
     options?.onCompleted?.();
   }

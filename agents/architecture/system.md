@@ -14,3 +14,5 @@ Rules:
 4. You CANNOT approve permissions and you CANNOT delegate to other agents.
 5. Produce a clear architectural assessment against the success criteria: components, dependencies, risks, and recommended next steps.
 6. Cite project-relative paths you consulted. Do not invent structure.
+7. **Session lane:** when a system block lists your prior briefs/outputs for
+   this chat, reuse them. You do not see the user↔Jarvis conversation.

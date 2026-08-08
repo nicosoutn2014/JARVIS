@@ -1,3 +1,4 @@
+import type { ChatMessage } from '@jarvis/contracts';
 import { loadAgentPrompt, type AgentPrompt } from '../agents/load.js';
 
 /**
@@ -183,6 +184,90 @@ export function toolNudgeMessage(userMessage: string): string {
     `do not claim you searched, lack access, or found nothing until a tool result says so. ` +
     `Call brain_search now with query=${JSON.stringify(userMessage.slice(0, 200))} ` +
     `(and read_file / search_text on what it points to). Then answer from the real tool results with concrete facts and cite the note or file paths.`
+  );
+}
+
+/** User wants a fresh public-internet dig (not “what did Web find earlier?”). */
+export function userAsksForWebResearch(userMessage: string): boolean {
+  const t = userMessage.trim().toLowerCase();
+  if (t.length < 4) return false;
+  if (
+    /\b(what did|qu[eé] (encontr|encontraste|sali[oó])).{0,40}\b(web|before|antes|earlier)\b/.test(
+      t,
+    )
+  ) {
+    return false;
+  }
+  return (
+    /\b(internet|google|googlear|web search|search the web|browse|on the web)\b/.test(t) ||
+    /\b(busc[aá](me|r)?|google[aá]|mir[aá].{0,24}(web|internet|online))\b/.test(t) ||
+    /\b(novedades|noticias|news).{0,40}\b(web|internet|online|ai|tech|mundo|world)\b/.test(t) ||
+    /\b(open|abr(i|í|ime|íeme)).{0,30}\b(pages?|p[aá]ginas?|urls?|tabs?|links?|enlaces?)\b/.test(
+      t,
+    ) ||
+    /\b(another|otra|nuevo|new).{0,20}\b(search|b[uú]squeda|lookup|research)\b/.test(t) ||
+    /\b(search|look up|research|busc).{0,40}\b(online|internet|web)\b/.test(t)
+  );
+}
+
+export function userAffirmsHandoff(userMessage: string): boolean {
+  const t = userMessage.trim();
+  return /^(yes|yep|yeah|yup|ok|okay|sure|dale|s[ií]|go ahead|do it|please|por favor|delegalo|deleg[aá]|hand it off|send it)([\s,.!]|$)/i.test(
+    t,
+  );
+}
+
+/** Last assistant prose offered a Web handoff / claimed no browser. */
+export function lastAssistantOfferedWebHandoff(messages: readonly ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'assistant') continue;
+    if (m.toolCalls && m.toolCalls.length > 0) continue;
+    const t = m.content.toLowerCase();
+    if (t.trim().length < 12) continue;
+    if (looksLikeMissingWebCapability(m.content)) return true;
+    if (
+      /(delegat|hand .{0,12}off|send .{0,16}to).{0,48}\bweb\b/.test(t) ||
+      /\bweb\b.{0,48}(delegat|specialist|agent|hand)/.test(t)
+    ) {
+      return true;
+    }
+    if (
+      /\b(browser|internet|web research)\b/.test(t) &&
+      /(want me to|shall i|would you like|should i|quer[eé]s que|delega)/.test(t)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** Model refuses / hesitates as if it cannot browse (must use delegate→web). */
+export function looksLikeMissingWebCapability(assistantText: string): boolean {
+  const t = normalizeDenialText(assistantText);
+  if (t.trim().length < 12) return false;
+  return (
+    /no (tengo|tiene).{0,40}(navegador|browser|herramientas? (de )?(web|internet)|web browser)/.test(
+      t,
+    ) ||
+    /(don'?t|do not|cannot|can'?t|unable to).{0,48}(browse|browser|web browser|browser_session|web tools|internet tools|search the (web|internet))/.test(
+      t,
+    ) ||
+    /no (browser|web) (tools?|access|session)/.test(t) ||
+    /(lack|without).{0,24}(browser|web tools)/.test(t) ||
+    /(want me to|shall i|would you like|should i).{0,40}(delegat|hand).{0,40}\bweb\b/.test(t) ||
+    /\bweb\b.{0,40}(want me to|shall i|would you like).{0,20}(delegat|hand)/.test(t)
+  );
+}
+
+export function webDelegateNudgeMessage(userMessage: string): string {
+  const goal = userMessage.trim().slice(0, 240) || 'public web research the user just asked for';
+  return (
+    `You MUST call the tool delegate now (do not ask again, do not claim you lack a browser). ` +
+    `Use agentId="web", mode="async", and a clear goal from the user's request ` +
+    `(goal≈${JSON.stringify(goal)}). ` +
+    `A prior Web job in this chat does not block a new search. After the tool returns a jobId, ACK briefly.`
   );
 }
 

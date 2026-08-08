@@ -65,4 +65,105 @@ describe('conversations store', () => {
       saveCurrentConversation({ project: undefined, messages: [] }),
     ).rejects.toThrow(/empty_conversation/);
   });
+
+  it('round-trips session working memory on pin', async () => {
+    const now = new Date().toISOString();
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'fixture',
+      rootPath: path.join(dataDir, 'proj'),
+      createdAt: now,
+      selectedAt: now,
+    });
+    const saved = await saveCurrentConversation({
+      project,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      title: 'WM pin',
+      messages: [
+        { role: 'user', content: 'top chefs' },
+        { role: 'assistant', content: 'Ana and Bob' },
+      ],
+      workingMemory: {
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        updatedAt: now,
+        jarvis: {
+          entries: [
+            {
+              at: now,
+              kind: 'dig_in',
+              summary: 'Dig-in: top chefs',
+              body: 'mongo_query: Ana Bob',
+            },
+          ],
+        },
+        agents: {},
+      },
+      resultPanels: [
+        {
+          kind: 'table',
+          title: 'Top chefs',
+          columns: ['Chef'],
+          rows: [['Ana']],
+        },
+      ],
+      activeProposal: {
+        folder: 'specs/proposals/2026-08-07-experiences',
+        slug: 'experiences',
+      },
+    });
+    const loaded = await getConversation(project, saved.id);
+    expect(loaded?.workingMemory?.jarvis.entries[0]?.body).toMatch(/Ana Bob/);
+    expect(loaded?.resultPanels?.[0]?.panel.title).toBe('Top chefs');
+    expect(loaded?.activeProposal).toEqual({
+      folder: 'specs/proposals/2026-08-07-experiences',
+      slug: 'experiences',
+    });
+  });
+
+  it('updates an existing pin in place when id is passed', async () => {
+    const now = new Date().toISOString();
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'fixture',
+      rootPath: path.join(dataDir, 'proj'),
+      createdAt: now,
+      selectedAt: now,
+    });
+    const first = await saveCurrentConversation({
+      project,
+      title: 'Experiences',
+      messages: [
+        { role: 'user', content: 'draft v1' },
+        { role: 'assistant', content: 'ok v1' },
+      ],
+      activeProposal: {
+        folder: 'specs/proposals/2026-08-07-experiences',
+        slug: 'experiences',
+      },
+    });
+    const updated = await saveCurrentConversation({
+      project,
+      id: first.id,
+      messages: [
+        { role: 'user', content: 'draft v1' },
+        { role: 'assistant', content: 'ok v1' },
+        { role: 'user', content: 'draft v2' },
+        { role: 'assistant', content: 'ok v2' },
+      ],
+      activeProposal: {
+        folder: 'specs/proposals/2026-08-07-experiences',
+        slug: 'experiences',
+      },
+    });
+    expect(updated.id).toBe(first.id);
+    expect(updated.title).toBe('Experiences');
+    expect(updated.createdAt).toBe(first.createdAt);
+    expect(updated.messages).toHaveLength(4);
+    expect(updated.messages.at(-1)?.content).toMatch(/v2/);
+
+    const listed = await listPinnedConversations(project);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.id).toBe(first.id);
+    expect(listed[0]?.messageCount).toBe(4);
+  });
 });

@@ -24,10 +24,22 @@ export async function createPlaywrightDriver(): Promise<BrowserDriver> {
       const maxPages = Math.min(options.maxPages ?? 3, 5);
       const timeoutMs = options.timeoutMs ?? 60_000;
 
-      const browser = await pw.chromium.launch({
-        headless: !headed,
-        // No channel: bundled Chromium, not the user's Chrome install.
-      });
+      let browser;
+      try {
+        browser = await pw.chromium.launch({
+          headless: !headed,
+          // No channel: bundled Chromium, not the user's Chrome install.
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/Executable doesn't exist|chromium_headless_shell|playwright install/i.test(msg)) {
+          throw new Error(
+            'Playwright Chromium is not installed. Run once: ' +
+              'pnpm --filter @jarvis/browser exec playwright install chromium',
+          );
+        }
+        throw err;
+      }
 
       const actions: BrowserAction[] = [];
       const pages: BrowserPageSnapshot[] = [];

@@ -40,6 +40,19 @@ describe('working memory', () => {
     expect(store.chatHistory()).toHaveLength(0);
   });
 
+  it('can stage a user line before the assistant reply (voice)', () => {
+    const store = createCoreStore();
+    store.appendUserMessage('hey jarvis what is up');
+    expect(store.chatHistory()).toEqual([
+      { role: 'user', content: 'hey jarvis what is up' },
+    ]);
+    store.appendAssistantNotice('All systems nominal.');
+    expect(store.chatHistory().map((m) => m.role)).toEqual(['user', 'assistant']);
+    store.appendUserMessage('never answered');
+    store.dropTrailingUnansweredUser();
+    expect(store.chatHistory()).toHaveLength(2);
+  });
+
   it('never leaks history across projects', () => {
     const store = createCoreStore();
     store.setProject(project(idA, 'a'), session(idA, idA));
@@ -48,6 +61,27 @@ describe('working memory', () => {
 
     store.setProject(project(idB, 'b'), session(idB, idB));
     expect(store.chatHistory()).toHaveLength(0);
+  });
+
+  it('keeps session working memory until clear / project switch', () => {
+    const store = createCoreStore();
+    store.setProject(project(idA, 'a'), session(idA, idA));
+    store.updateSessionWorkingMemory((wm) => ({
+      ...wm,
+      jarvis: {
+        entries: [
+          {
+            at: new Date().toISOString(),
+            kind: 'dig_in',
+            summary: 'Dig-in: chefs',
+            body: 'Ana',
+          },
+        ],
+      },
+    }));
+    expect(store.sessionWorkingMemory()?.jarvis.entries[0]?.summary).toMatch(/chefs/);
+    store.clearChatHistory();
+    expect(store.sessionWorkingMemory()).toBeUndefined();
   });
 
   it('clears on clearProject and on demand', () => {

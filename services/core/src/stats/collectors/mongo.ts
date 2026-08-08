@@ -1,7 +1,7 @@
 import { MongoClient, type Db } from 'mongodb';
 import type { StatsInsight, StatsMetric, StatsMetricWindow } from '@jarvis/contracts';
 import type { CollectorContext, CollectorResult } from './types.js';
-import { resolveMongoConfig } from './mongo-config.js';
+import { formatMongoConnectError, resolveMongoConfig } from './mongo-config.js';
 import {
   BOARD_WINDOWS,
   WEEKDAY_LABELS,
@@ -362,7 +362,7 @@ export async function collectMongo(
       insights.push({
         key: 'mongo.bookings_vs_yesterday',
         severity: pct < 0 ? 'warn' : 'ok',
-        message: `Bookings today ${pct >= 0 ? 'up' : 'down'} ${String(Math.abs(pct))}% vs yesterday.`,
+        message: `Bookings created today ${pct >= 0 ? 'up' : 'down'} ${String(Math.abs(pct))}% vs yesterday.`,
       });
     }
 
@@ -373,7 +373,7 @@ export async function collectMongo(
       insights,
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'mongo_failed';
+    const message = formatMongoConnectError(err);
     return {
       source: 'mongo',
       ok: false,

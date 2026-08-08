@@ -73,6 +73,8 @@ describe('getProfile', () => {
     expect(getProfile('opencode-deepseek-free').model).toBe('deepseek-v4-flash-free');
     expect(getProfile('opencode-deepseek-free').baseUrl).toMatch(/\/zen\/v1$/);
     expect(getProfile('opencode-kimi').baseUrl).toMatch(/\/zen\/go\/v1$/);
+    expect(getProfile('opencode-grok').model).toBe('grok-4.5');
+    expect(getProfile('opencode-grok').baseUrl).toMatch(/\/zen\/go\/v1$/);
     expect(getProfile('jarvis-fast').provider).toBe('ollama');
   });
 });
@@ -83,6 +85,78 @@ describe('resolveOpenCodeTemperature', () => {
     expect(resolveOpenCodeTemperature('kimi-k2.7-code', 0.2)).toBe(1);
     expect(resolveOpenCodeTemperature('kimi-k2.6', 0.5)).toBe(1);
     expect(resolveOpenCodeTemperature('deepseek-v4-flash', 0.2)).toBe(0.2);
+  });
+});
+
+describe('isRetryableOpenCodeStatus', () => {
+  it('retries gateway capacity / rate-limit statuses', async () => {
+    const { isRetryableOpenCodeStatus } = await import('./opencode.js');
+    expect(isRetryableOpenCodeStatus(503)).toBe(true);
+    expect(isRetryableOpenCodeStatus(429)).toBe(true);
+    expect(isRetryableOpenCodeStatus(502)).toBe(true);
+    expect(isRetryableOpenCodeStatus(400)).toBe(false);
+    expect(isRetryableOpenCodeStatus(401)).toBe(false);
+  });
+});
+
+describe('toOpenAiMessages empty assistant guard', () => {
+  it('never sends empty assistant content (OpenCode/Kimi 400)', async () => {
+    const { toOpenAiMessages, assistantContentForOpenCode } = await import('./opencode.js');
+    expect(assistantContentForOpenCode('', true)).toBe(' ');
+    expect(assistantContentForOpenCode('', false)).toBe('(continuing)');
+    expect(assistantContentForOpenCode('Hello', false)).toBe('Hello');
+
+    const mapped = toOpenAiMessages([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: '' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c1', name: 'list_files', arguments: { path: '.' } }],
+      },
+    ]);
+    expect(mapped[1]).toMatchObject({ role: 'assistant', content: '(continuing)' });
+    expect(mapped[2]).toMatchObject({ role: 'assistant', content: ' ' });
+    expect((mapped[2] as { tool_calls?: unknown[] }).tool_calls).toHaveLength(1);
+    expect(
+      (mapped[2] as { reasoning_content?: string }).reasoning_content,
+    ).toBeUndefined();
+  });
+
+  it('round-trips reasoning_content for DeepSeek tool-call turns', async () => {
+    const { toOpenAiMessages, needsDeepseekReasoningContent } = await import('./opencode.js');
+    expect(needsDeepseekReasoningContent('deepseek-v4-flash-free')).toBe(true);
+    expect(needsDeepseekReasoningContent('kimi-k2.7-code')).toBe(false);
+
+    const mapped = toOpenAiMessages(
+      [
+        { role: 'user', content: 'search' },
+        {
+          role: 'assistant',
+          content: '',
+          reasoningContent: 'need web_search',
+          toolCalls: [{ id: 'c1', name: 'web_search', arguments: { q: 'x' } }],
+        },
+        { role: 'tool', content: '{"ok":true}', toolCallId: 'c1', name: 'web_search' },
+      ],
+      { roundTripReasoning: true },
+    );
+    expect(mapped[1]).toMatchObject({
+      role: 'assistant',
+      reasoning_content: 'need web_search',
+    });
+    // Presence required even when capture missed the stream.
+    const empty = toOpenAiMessages(
+      [
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'c2', name: 'web_search', arguments: {} }],
+        },
+      ],
+      { roundTripReasoning: true },
+    );
+    expect(empty[0]).toMatchObject({ reasoning_content: '' });
   });
 });
 

@@ -62,7 +62,10 @@ describe('agent registry', () => {
     expect(getAgentDefinition('architecture').allowedTools).not.toContain('write_patch');
     expect(getAgentDefinition('architecture').allowedTools).not.toContain('run_command');
     expect(getAgentDefinition('jarvis').allowedTools).toContain('delegate');
-    expect(getAgentDefinition('jarvis').allowedTools).not.toContain('brain_search');
+    // Jarvis carries the brain tools for in-turn companion dig-ins; only the
+    // write tools stay off its allowlist.
+    expect(getAgentDefinition('jarvis').allowedTools).toContain('brain_search');
+    expect(getAgentDefinition('jarvis').allowedTools).not.toContain('write_patch');
     expect(getAgentDefinition('discovery').allowedTools).toContain('brain_search');
     expect(getAgentDefinition('coding').allowedTools).not.toContain('delegate');
   });
@@ -321,6 +324,91 @@ describe('runTask (deterministic)', () => {
     expect(events).toContain('plan.created');
     expect(events).toContain('verification.completed');
     expect(outcome).toBe('passed');
+  });
+
+  it('records context accounting on the agent audit entry', async () => {
+    const { store, project, sessionId } = await tempProject();
+    const provider = new MockProvider();
+    provider.enqueue({
+      events: [
+        {
+          type: 'tool_call',
+          call: { id: 't1', name: 'list_files', arguments: { path: '.', maxDepth: 1 } },
+        },
+      ],
+    });
+    provider.enqueue({ events: [{ type: 'text.delta', text: 'Done.' }] });
+
+    const plan = TaskPlanSchema.parse({
+      goal: 'Summarize layout',
+      assumptions: [],
+      steps: [{ id: '1', title: 'List' }],
+      selectedAgent: 'architecture',
+      requestedTools: ['list_files'],
+      risk: 'low',
+      successCriteria: ['tool_used:list_files'],
+    });
+
+    const seen: string[] = [];
+    for await (const ev of runTask({
+      goal: plan.goal,
+      project,
+      sessionId,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      signal: AbortSignal.timeout(10_000),
+      planner: createFixedPlanner(plan),
+    })) {
+      seen.push(ev.type);
+    }
+    expect(seen).toContain('agent.completed');
+
+    const finished = store
+      .recentAudit(200)
+      .find((e) => e.summary.startsWith('Agent architecture finished'));
+    expect(finished).toBeDefined();
+    expect(finished!.data).toMatchObject({ compactedRounds: 0 });
+    expect(Number(Reflect.get(finished!.data ?? {}, 'contextChars'))).toBeGreaterThan(0);
+  });
+
+  it('replays an identical repeated read instead of invoking it twice', async () => {
+    const { store, project, sessionId } = await tempProject();
+    const provider = new MockProvider();
+    const args = { path: '.', maxDepth: 1 };
+    // Same tool, same arguments, different call ids — the shape a stuck model emits.
+    provider.enqueue({
+      events: [
+        { type: 'tool_call', call: { id: 'a', name: 'list_files', arguments: args } },
+        { type: 'tool_call', call: { id: 'b', name: 'list_files', arguments: args } },
+      ],
+    });
+    provider.enqueue({ events: [{ type: 'text.delta', text: 'Done.' }] });
+
+    const plan = TaskPlanSchema.parse({
+      goal: 'List twice',
+      assumptions: [],
+      steps: [{ id: '1', title: 'List' }],
+      selectedAgent: 'architecture',
+      requestedTools: ['list_files'],
+      risk: 'low',
+      successCriteria: ['tool_used:list_files'],
+    });
+
+    let called = 0;
+    for await (const ev of runTask({
+      goal: plan.goal,
+      project,
+      sessionId,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      signal: AbortSignal.timeout(10_000),
+      planner: createFixedPlanner(plan),
+    })) {
+      if (ev.type === 'tool.called') called += 1;
+    }
+    expect(called).toBe(1);
   });
 
   it('denies a write_patch smuggled by the model under architecture', async () => {

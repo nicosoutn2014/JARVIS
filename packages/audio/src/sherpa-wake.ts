@@ -171,8 +171,10 @@ export class SherpaOnnxWakeWordProvider implements WakeWordProvider {
         debug: 0,
       },
       keywordsFile,
-      keywordsScore: 1.5,
-      keywordsThreshold: 0.2,
+      // Slightly easier trigger than sherpa defaults — English gigaspeech KWS
+      // often misses a soft "Hey Jarvis" at score 1.0 / threshold 0.25.
+      keywordsScore: 2.0,
+      keywordsThreshold: 0.15,
     });
   }
 }

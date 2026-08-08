@@ -2,11 +2,12 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadAgentPrompt } from './load.js';
+import { clearAgentPromptCache, loadAgentPrompt } from './load.js';
 
 const previous = process.env['JARVIS_AGENTS_DIR'];
 
 afterEach(() => {
+  clearAgentPromptCache();
   if (previous === undefined) delete process.env['JARVIS_AGENTS_DIR'];
   else process.env['JARVIS_AGENTS_DIR'] = previous;
 });
@@ -26,6 +27,21 @@ describe('loadAgentPrompt', () => {
     // The untrusted-data rule is a security property of this prompt.
     expect(prompt.body).toMatch(/untrusted DATA/);
     expect(prompt.body).toMatch(/CANNOT approve permissions/);
+    // Thin project orientation is appended when present.
+    expect(prompt.body).toMatch(/CloudWatch/);
+    expect(prompt.body).toMatch(/mongo_schema/);
+    expect(prompt.body).toMatch(/UTC instants/);
+    expect(prompt.body).toMatch(/all entities/i);
+    expect(prompt.body).toMatch(/createdAt/);
+  });
+
+  it('appends ClickNChef orientation to stats as well', () => {
+    const prompt = loadAgentPrompt('stats');
+    expect(prompt.id).toBe('stats');
+    expect(prompt.body).toMatch(/UTC instants/);
+    expect(prompt.body).toMatch(/all entities/i);
+    expect(prompt.body).toMatch(/createdAt/);
+    expect(prompt.body).toMatch(/dateTime/);
   });
 
   it('parses frontmatter and body', async () => {

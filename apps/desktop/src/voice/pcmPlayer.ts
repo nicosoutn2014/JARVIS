@@ -1,6 +1,7 @@
 /**
  * Plays int16le mono PCM from TTS events (Kokoro default 24 kHz).
  * Queues sentence chunks so playback of N covers synthesis of N+1 (ADR 0006).
+ * Exposes a live AnalyserNode so the speaking halo can track real output.
  */
 
 export interface PcmPlayer {
@@ -9,8 +10,13 @@ export interface PcmPlayer {
   stop: () => void;
   /** True while PCM is still queued or scheduled ahead of the AudioContext clock. */
   hasBufferedAudio: () => boolean;
-  /** Smoothed 0..1 output level while TTS audio is in the graph. */
+  /** Smoothed 0..1 RMS output level while TTS audio is in the graph. */
   getLevel: () => number;
+  /**
+   * Copy live frequency magnitudes (0..1) into `out` for circular visualizers.
+   * Returns how many bins were written (0 if silent / no analyser).
+   */
+  getSpectrum: (out: Float32Array) => number;
   /** Resolves when scheduled TTS PCM has finished playing (plus a short tail). */
   whenDrained: (tailMs?: number) => Promise<void>;
 }
@@ -25,7 +31,8 @@ export function createPcmPlayer(): PcmPlayer {
   /** Leftover odd byte from a prior chunk (int16 must stay aligned). */
   let oddByte: number | undefined;
   let smoothLevel = 0;
-  const levelBuf = new Uint8Array(128);
+  const levelBuf = new Uint8Array(256);
+  const freqBuf = new Uint8Array(128);
 
   const ensureCtx = (rate: number): AudioContext => {
     if (ctx && Math.abs(ctx.sampleRate - rate) > 1) {
@@ -37,11 +44,20 @@ export function createPcmPlayer(): PcmPlayer {
     ctx ??= new AudioContext({ sampleRate: rate });
     if (!analyser) {
       analyser = ctx.createAnalyser();
+      // Smaller FFT + less analyser smoothing → tighter lip-sync with speech.
       analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.75;
+      analyser.smoothingTimeConstant = 0.35;
+      analyser.minDecibels = -72;
+      analyser.maxDecibels = -18;
       analyser.connect(ctx.destination);
     }
     return ctx;
+  };
+
+  const playing = (): boolean => {
+    if (pending.length > 0) return true;
+    if (!ctx || nextTime <= 0) return false;
+    return ctx.currentTime < nextTime + 0.05;
   };
 
   const pump = async (): Promise<void> => {
@@ -108,13 +124,9 @@ export function createPcmPlayer(): PcmPlayer {
       return ctx.currentTime < nextTime - 0.02;
     },
     getLevel() {
-      if (!analyser || !ctx) {
-        smoothLevel *= 0.9;
-        return smoothLevel;
-      }
-      // Decay once playback queue is drained past the scheduled horizon.
-      if (ctx.currentTime > nextTime + 0.08 && pending.length === 0) {
-        smoothLevel *= 0.88;
+      if (!analyser || !ctx || !playing()) {
+        smoothLevel *= 0.55;
+        if (smoothLevel < 0.02) smoothLevel = 0;
         return smoothLevel;
       }
       analyser.getByteTimeDomainData(levelBuf);
@@ -124,9 +136,36 @@ export function createPcmPlayer(): PcmPlayer {
         sum += v * v;
       }
       const rms = Math.sqrt(sum / levelBuf.length);
-      const target = Math.min(1, rms * 4.2);
-      smoothLevel += (target - smoothLevel) * 0.28;
+      const target = Math.min(1, rms * 6.2);
+      // Equalizer envelope: fast attack, fast release on speech pauses.
+      const k = target > smoothLevel ? 0.7 : 0.5;
+      smoothLevel += (target - smoothLevel) * k;
+      if (smoothLevel < 0.02) smoothLevel = 0;
       return smoothLevel;
+    },
+    getSpectrum(out) {
+      if (!analyser || !ctx || !playing() || out.length === 0) {
+        out.fill(0);
+        return 0;
+      }
+      analyser.getByteFrequencyData(freqBuf);
+      const n = Math.min(out.length, freqBuf.length);
+      // Skip DC / very-low bins; speech energy sits higher.
+      const start = 2;
+      const usable = Math.max(1, freqBuf.length - start);
+      let peak = 0;
+      for (let i = 0; i < n; i += 1) {
+        const src = start + Math.floor((i / n) * usable);
+        const v = (freqBuf[src] ?? 0) / 255;
+        out[i] = v;
+        if (v > peak) peak = v;
+      }
+      // Treat near-silent frames as empty so the halo freezes on pauses.
+      if (peak < 0.05) {
+        out.fill(0);
+        return 0;
+      }
+      return n;
     },
     whenDrained(tailMs = 250) {
       return new Promise<void>((resolve) => {

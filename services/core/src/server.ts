@@ -1203,6 +1203,12 @@ async function handleRequest(
         return;
       }
       if (req.method === 'DELETE') {
+        try {
+          const { flushSessionEpisodicToMemory } = await import('./session-wm/flush.js');
+          await flushSessionEpisodicToMemory(store);
+        } catch {
+          // non-fatal — still clear the chat
+        }
         store.clearChatHistory();
         const audit = store.appendAudit({
           sessionId: store.session.id,
@@ -1227,10 +1233,16 @@ async function handleRequest(
       }
       if (req.method === 'POST') {
         store.ensureSession();
-        const body = (await readJsonBody(req).catch(() => ({}))) as { title?: unknown };
+        const body = (await readJsonBody(req).catch(() => ({}))) as {
+          title?: unknown;
+          id?: unknown;
+        };
         let title = typeof body?.title === 'string' ? body.title.trim() : '';
+        const updateId =
+          typeof body?.id === 'string' && body.id.trim() !== '' ? body.id.trim() : undefined;
         try {
-          if (title === '') {
+          // Fresh pin: summarize a Recents title. Updates keep the existing title.
+          if (title === '' && !updateId) {
             const { summarizeConversationTitle } = await import(
               './conversations/title-summarize.js'
             );
@@ -1240,13 +1252,22 @@ async function handleRequest(
               messages: store.chatHistory(),
             });
           }
+          const workingMemory = store.sessionWorkingMemory();
+          const resultPanels = store.sessionResultPanels();
+          const activeProposal = store.activeProposalFolder();
           const saved = await saveCurrentConversation({
             project: store.project,
             messages: store.chatHistory(),
             ...(store.session?.id !== undefined ? { sessionId: store.session.id } : {}),
-            title,
+            ...(title !== '' ? { title } : {}),
+            ...(updateId ? { id: updateId } : {}),
+            ...(workingMemory ? { workingMemory } : {}),
+            ...(resultPanels.length > 0 ? { resultPanels } : {}),
+            ...(activeProposal ? { activeProposal } : {}),
           });
-          const notice = `Saved and pinned as “${saved.title}”. You can reopen it from the list anytime.`;
+          const notice = updateId
+            ? `Updated “${saved.title}”.`
+            : `Saved and pinned as “${saved.title}”. You can reopen it from the list anytime.`;
           store.appendAssistantNotice(notice);
           store.emitEvent({
             type: 'conversation.saved',
@@ -1257,8 +1278,10 @@ async function handleRequest(
             sessionId: store.session!.id,
             actor: 'user',
             category: 'session',
-            summary: `Pinned conversation: ${saved.title}`,
-            data: { id: saved.id },
+            summary: updateId
+              ? `Updated pinned conversation: ${saved.title}`
+              : `Pinned conversation: ${saved.title}`,
+            data: { id: saved.id, updated: Boolean(updateId) },
           });
           sendJson(res, 200, {
             session: saved,
@@ -1270,7 +1293,9 @@ async function handleRequest(
           });
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : 'save_failed';
-          sendJson(res, message === 'empty_conversation' ? 400 : 500, { error: message });
+          const status =
+            message === 'empty_conversation' || message === 'not_found' ? 400 : 500;
+          sendJson(res, status, { error: message });
         }
         return;
       }
@@ -1288,6 +1313,25 @@ async function handleRequest(
         }
         store.ensureSession();
         store.replaceChatHistory(saved.messages);
+        if (saved.workingMemory) {
+          store.setSessionWorkingMemory({
+            ...saved.workingMemory,
+            sessionId: store.session!.id,
+            updatedAt: new Date().toISOString(),
+          });
+        } else {
+          store.setSessionWorkingMemory(undefined);
+        }
+        const restoredPanels = (saved.resultPanels ?? []).map((entry) => entry.panel);
+        store.setSessionResultPanels(restoredPanels);
+        if (saved.activeProposal) {
+          store.setActiveProposalFolder(
+            saved.activeProposal.folder,
+            saved.activeProposal.slug,
+          );
+        } else {
+          store.clearActiveProposalFolder();
+        }
         const {
           narrateResumeSpeech,
           fallbackResumeSpeech,
@@ -1317,18 +1361,20 @@ async function handleRequest(
           type: 'conversation.resumed',
           id: saved.id,
           title: saved.title,
+          ...(restoredPanels.length > 0 ? { resultPanels: restoredPanels } : {}),
         });
         store.appendAudit({
           sessionId: store.session!.id,
           actor: 'user',
           category: 'session',
           summary: `Resumed conversation: ${saved.title}`,
-          data: { id: saved.id },
+          data: { id: saved.id, resultPanels: restoredPanels.length },
         });
         sendJson(res, 200, {
           session: { id: saved.id, title: saved.title },
           history: store.chatHistory(),
           spokenCue: ready,
+          resultPanels: restoredPanels,
         });
         return;
       }
@@ -1459,13 +1505,15 @@ async function handleRequest(
         if (!res.writableEnded) ac.abort();
       });
       try {
+        // broadcast:false — HTTP NDJSON is the only consumer. If we also emit on
+        // the TTS bus, a mic-on desktop would enqueue the same PCM twice (WS + HTTP).
         for await (const event of tts.speak(
           {
             text: body.text,
             ...(typeof body.voice === 'string' ? { voice: body.voice } : {}),
             ...(typeof body.speed === 'number' ? { speed: body.speed } : {}),
           },
-          { signal: ac.signal },
+          { signal: ac.signal, broadcast: false },
         )) {
           if (!res.write(`${JSON.stringify(event)}\n`)) {
             await new Promise<void>((resolve) => res.once('drain', resolve));

@@ -33,8 +33,8 @@ function chartForMetric(
 
 function defaultTitle(key: string): string {
   const map: Record<string, string> = {
-    'bookings.created.week': 'Bookings week',
-    'bookings.created.day': 'Bookings today',
+    'bookings.created.week': 'Created this week',
+    'bookings.created.day': 'Created today',
     'bookings.completed.week': 'Completed week',
     'bookings.completed.day': 'Completed today',
     'bookings.cancelled.week': 'Cancelled week',

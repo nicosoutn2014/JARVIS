@@ -18,7 +18,7 @@ Prompts in plan §16: **one prompt per session.**
 - Specialists: coding, architecture, discovery, stats, documentation, spec, web
 - Up to 3 parallel jobs/project (distinct agents); `web` = browser-only research
 - Jarvis ACKs async work; TTS still uses `forVoice` / `textForSpeech`
-- `RoutingModelProvider` mixes Ollama + OpenCode; Jarvis + Coding default `opencode-kimi` (`kimi-k2.7-code`)
+- `RoutingModelProvider` mixes Ollama + OpenCode; Jarvis + Coding default `opencode-kimi` (`kimi-k2.7-code`); opt-in Grok via `JARVIS_MODEL_PROFILE=opencode-grok`
 - Desktop: agent roster top-left (highlights active); Mic on/off toggle in top bar
 - Docs: `docs/architecture/subagents-fase12.md`
 

@@ -8,6 +8,7 @@ import type {
   MailPreview,
   PermissionRequest,
   Project,
+  ResultPanel,
   StatsCard,
   VoiceState,
   VoiceStatus,
@@ -25,15 +26,31 @@ import { ProjectBrowser } from './project/ProjectBrowser.js';
 import { ChatMarkdown } from './chat/ChatMarkdown.js';
 import { PinnedSessions, type PinnedSessionSummary } from './chat/PinnedSessions.js';
 import { useChatRailLayout } from './chat/useChatRailLayout.js';
+import { useStickToBottom } from './chat/useStickToBottom.js';
 import { AgentRoster, type AgentInfo } from './agents/AgentRoster.js';
 import { StatsHud, useStatsHudState } from './stats/StatsHud.js';
 import { BackgroundJobsStrip } from './stats/BackgroundJobsStrip.js';
 import { MailDraftHud } from './mail/MailDraftHud.js';
 import { MailPreviewHud } from './mail/MailPreviewHud.js';
 import { AutonomyHud } from './autonomy/AutonomyHud.js';
+import { ResultPanelHud } from './result/ResultPanelHud.js';
+import { useResultPanelSession } from './result/useResultPanelSession.js';
+import { SystemVitalsHud } from './vitals/SystemVitalsHud.js';
 
 const CORE_BASE = 'http://127.0.0.1:4820';
 const CORE_WS = 'ws://127.0.0.1:4820/v1/voice/audio';
+/** Mic-off typed chat: speak final assistant replies (see docs/proposals/chat-hybrid-voice.md). */
+const CHAT_VOICE_STORAGE_KEY = 'jarvis.chatVoiceEnabled';
+
+function readChatVoiceEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(CHAT_VOICE_STORAGE_KEY);
+    if (raw === null) return true; // default on — discoverable hybrid
+    return raw === '1' || raw === 'true';
+  } catch {
+    return true;
+  }
+}
 
 interface HealthState {
   status: 'unknown' | 'checking' | 'ok' | 'unreachable';
@@ -47,11 +64,18 @@ interface ModelHealthState {
 
 interface ActivityItem {
   id: string;
-  kind: 'tool' | 'summary' | 'error' | 'plan' | 'step' | 'verify' | 'agent';
+  kind: 'tool' | 'summary' | 'error' | 'plan' | 'step' | 'verify' | 'agent' | 'context';
   title: string;
   detail?: string;
   status?: string;
   durationMs?: number;
+}
+
+/** Transcript size for the next round against the budget that triggers folding. */
+interface ContextPressure {
+  contextChars: number;
+  budget: number;
+  promptTokens?: number;
 }
 
 type StreamEvent =
@@ -88,7 +112,14 @@ type StreamEvent =
     }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; finishReason: string }
-  | { type: 'model.usage'; latencyMs?: number; totalTokens?: number }
+  | {
+      type: 'model.usage';
+      latencyMs?: number;
+      totalTokens?: number;
+      promptTokens?: number;
+      contextChars?: number;
+      contextBudget?: number;
+    }
   | JarvisEvent;
 
 type PermissionDecision = 'approve_once' | 'approve_session' | 'reject' | 'cancel';
@@ -123,6 +154,7 @@ export function App(): React.JSX.Element {
   const [answer, setAnswer] = useState('');
   const [status, setStatus] = useState('');
   const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [contextPressure, setContextPressure] = useState<ContextPressure | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
@@ -133,6 +165,8 @@ export function App(): React.JSX.Element {
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<string[]>([]);
   const [highlightedIds, setHighlightedIds] = useState<string[]>([]);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  /** Speak typed chat replies when mic is off (ignored while mic is on). */
+  const [chatVoiceEnabled, setChatVoiceEnabled] = useState(readChatVoiceEnabled);
   const [voiceState, setVoiceState] = useState<VoiceState>('sleeping');
   const [micPermission, setMicPermission] = useState<MicPermissionState>('unknown');
   const [lastTranscript, setLastTranscript] = useState<string | null>(null);
@@ -142,6 +176,7 @@ export function App(): React.JSX.Element {
   const [transcript, setTranscript] = useState<Array<{ role: string; content: string }>>([]);
   const [pinnedSessions, setPinnedSessions] = useState<PinnedSessionSummary[]>([]);
   const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
   const chatRail = useChatRailLayout();
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
@@ -153,12 +188,21 @@ export function App(): React.JSX.Element {
   const [mailDraft, setMailDraft] = useState<MailDraft | null>(null);
   const [mailPreview, setMailPreview] = useState<MailPreview | null>(null);
   const [autonomyHud, setAutonomyHud] = useState<AutonomyHudData | null>(null);
+  const resultPanels = useResultPanelSession();
   /** Halo while TTS plays (voice pipeline or HTTP speak with mic off). */
   const [ttsHalo, setTtsHalo] = useState(false);
   const haloDrainTimer = useRef<number | null>(null);
   // Aborting the fetch closes the request; the core sees it and cancels the
   // model call and any running tool.
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const transcriptStick = useStickToBottom(
+    transcriptRef,
+    `${String(transcript.length)}:${String(answer.length)}:${busy ? '1' : '0'}`,
+  );
   const chatAbort = useRef<AbortController | null>(null);
+  /** Aborts in-flight HTTP TTS for a typed chat reply. */
+  const chatTtsAbort = useRef<AbortController | null>(null);
   const voiceCapture = useRef<ReturnType<typeof createVoiceCapture> | null>(null);
   const pcmPlayer = useRef(createPcmPlayer());
   /** Job ids whose completion cue was already spoken (WS or HTTP poll). */
@@ -209,6 +253,22 @@ export function App(): React.JSX.Element {
     },
     [beginTtsHalo, endTtsHalo],
   );
+
+  const stopChatTts = useCallback(() => {
+    chatTtsAbort.current?.abort();
+    chatTtsAbort.current = null;
+    pcmPlayer.current.stop();
+    endTtsHalo();
+  }, [endTtsHalo]);
+
+  const setChatVoicePreference = useCallback((on: boolean) => {
+    setChatVoiceEnabled(on);
+    try {
+      localStorage.setItem(CHAT_VOICE_STORAGE_KEY, on ? '1' : '0');
+    } catch {
+      // private mode / quota — in-memory toggle still works this session
+    }
+  }, []);
 
   const refreshAgents = useCallback(async () => {
     try {
@@ -434,9 +494,14 @@ export function App(): React.JSX.Element {
       if (ev['type'] === 'voice.state' && typeof ev['state'] === 'string') {
         const next = ev['state'] as VoiceState;
         setVoiceState(next);
-        // The chat turn is appended to history before TTS starts; pull it in as
-        // the sphere flips to speaking / rests so the transcript stays live.
-        if (next === 'speaking' || next === 'follow_up_window' || next === 'sleeping') {
+        // User line is persisted at think start; full turn lands before TTS.
+        // thinking → show user ASAP; speaking/rest → sync assistant reply.
+        if (
+          next === 'thinking' ||
+          next === 'speaking' ||
+          next === 'follow_up_window' ||
+          next === 'sleeping'
+        ) {
           void refreshHistory();
         }
         if (next === 'thinking') setActiveAgentId((prev) => prev ?? 'jarvis');
@@ -445,7 +510,17 @@ export function App(): React.JSX.Element {
         const utterance = ev['utterance'];
         if (utterance && typeof utterance === 'object' && 'text' in utterance) {
           const text = (utterance as { text?: unknown }).text;
-          if (typeof text === 'string') setLastTranscript(text);
+          if (typeof text === 'string' && text.trim() !== '') {
+            setLastTranscript(text);
+            // Optimistic — same idea as typed chat. refreshHistory on thinking
+            // confirms from core; avoid a duplicate if already the last user line.
+            const trimmed = text.trim();
+            setTranscript((prev) => {
+              const last = prev.at(-1);
+              if (last?.role === 'user' && last.content === trimmed) return prev;
+              return [...prev, { role: 'user', content: trimmed }];
+            });
+          }
         }
       } else if (ev['type'] === 'voice.error' && typeof ev['message'] === 'string') {
         setError(ev['message']);
@@ -506,6 +581,10 @@ export function App(): React.JSX.Element {
         setAutonomyHud(ev['hud'] as AutonomyHudData);
       } else if (ev['type'] === 'autonomy.hud.clear') {
         setAutonomyHud(null);
+      } else if (ev['type'] === 'result.panel' && ev['panel'] && typeof ev['panel'] === 'object') {
+        resultPanels.pushPanel(ev['panel'] as ResultPanel);
+      } else if (ev['type'] === 'result.panel.clear') {
+        resultPanels.clear();
       } else if (ev['type'] === 'conversation.saved') {
         void refreshPinnedSessions();
         void refreshHistory();
@@ -513,6 +592,12 @@ export function App(): React.JSX.Element {
       } else if (ev['type'] === 'conversation.resumed') {
         void refreshHistory();
         if (typeof ev['id'] === 'string') setActivePinnedId(ev['id']);
+        const panels = ev['resultPanels'];
+        if (Array.isArray(panels)) {
+          resultPanels.restoreMinimized(
+            panels.filter((p): p is ResultPanel => !!p && typeof p === 'object'),
+          );
+        }
       } else if (
         ev['type'] === 'stats.collect.started' ||
         ev['type'] === 'stats.collected'
@@ -566,6 +651,9 @@ export function App(): React.JSX.Element {
       statsHud.pushCard,
       statsHud.clear,
       statsHud.focus,
+      resultPanels.pushPanel,
+      resultPanels.clear,
+      resultPanels.restoreMinimized,
     ],
   );
 
@@ -640,6 +728,62 @@ export function App(): React.JSX.Element {
       setError('Core unreachable');
     }
   }, []);
+
+  // Hold Space ~2s to wake — only with Mic on, and never while typing in chat/inputs.
+  useEffect(() => {
+    if (!voiceEnabled) return;
+    const HOLD_MS = 2_000;
+    let timer: number | null = null;
+
+    const clearHold = (): void => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('textarea, input, select, [contenteditable="true"]'));
+    };
+
+    const canHoldWake = (): boolean =>
+      !busy &&
+      (voiceState === 'sleeping' ||
+        voiceState === 'follow_up_window' ||
+        voiceState === 'error');
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.code !== 'Space') return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      if (!canHoldWake()) return;
+      if (timer !== null) return;
+      e.preventDefault();
+      timer = window.setTimeout(() => {
+        timer = null;
+        void injectWake();
+      }, HOLD_MS);
+    };
+
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.code !== 'Space') return;
+      clearHold();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearHold);
+    return () => {
+      clearHold();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearHold);
+    };
+  }, [busy, injectWake, voiceEnabled, voiceState]);
 
   useEffect(() => {
     return () => {
@@ -750,15 +894,20 @@ export function App(): React.JSX.Element {
   }, [selectProjectPath]);
 
   const runNdjsonStream = useCallback(async (url: string, body: Record<string, string>) => {
+    // New ask cancels any leftover spoken reply from the previous turn.
+    stopChatTts();
     setBusy(true);
     setError(null);
     setAnswer('');
     setStatus('');
     setActivity([]);
+    setContextPressure(null);
     setPendingPermission(null);
     setHighlightedIds([]);
     const controller = new AbortController();
     chatAbort.current = controller;
+    let finishedClean = false;
+    let spokenText = '';
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -895,6 +1044,27 @@ export function App(): React.JSX.Element {
               durationMs: event.result.durationMs,
             });
             setActivity([...nextActivity]);
+          } else if (event.type === 'model.usage') {
+            if (event.contextChars !== undefined && event.contextBudget !== undefined) {
+              setContextPressure({
+                contextChars: event.contextChars,
+                budget: event.contextBudget,
+                ...(event.promptTokens !== undefined ? { promptTokens: event.promptTokens } : {}),
+              });
+            }
+          } else if (event.type === 'context.compacted') {
+            nextActivity.push({
+              id: `context-${String(event.totalRounds)}`,
+              kind: 'context',
+              title: `Compacted ${String(event.rounds)} tool round(s)`,
+              detail: `${String(Math.round(event.contextChars / 1000))}k chars after folding`,
+              status: 'folded',
+            });
+            setActivity([...nextActivity]);
+          } else if (event.type === 'result.panel' && event.panel) {
+            resultPanels.pushPanel(event.panel);
+          } else if (event.type === 'result.panel.clear') {
+            resultPanels.clear();
           } else if (event.type === 'error') {
             setError(event.message);
           } else if (event.type === 'done') {
@@ -902,7 +1072,11 @@ export function App(): React.JSX.Element {
             setActiveAgentId(null);
             // Return the graph to resting state when the answer ends.
             setHighlightedIds([]);
-            if (event.finishReason !== 'cancel') setTurns((n) => n + 1);
+            if (event.finishReason !== 'cancel') {
+              setTurns((n) => n + 1);
+              finishedClean = true;
+              spokenText = text.trim();
+            }
           }
         }
       }
@@ -919,7 +1093,42 @@ export function App(): React.JSX.Element {
       setActiveAgentId(null);
       void refreshHistory();
     }
-  }, [refreshHistory]);
+
+    // Hybrid voice: mic off + preference on → speak the final typed reply.
+    // Mic-on path already speaks via the voice WebSocket; leave it alone.
+    if (
+      finishedClean &&
+      spokenText !== '' &&
+      !voiceEnabled &&
+      chatVoiceEnabled &&
+      !controller.signal.aborted
+    ) {
+      const tts = new AbortController();
+      chatTtsAbort.current = tts;
+      try {
+        await speakViaHttp(spokenText, pcmPlayer.current, {
+          signal: tts.signal,
+          onStarted: beginTtsHalo,
+          onCompleted: endTtsHalo,
+        });
+      } catch (err: unknown) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          // TTS optional — keep the text answer even if speak fails.
+        }
+      } finally {
+        if (chatTtsAbort.current === tts) chatTtsAbort.current = null;
+      }
+    }
+  }, [
+    refreshHistory,
+    resultPanels.pushPanel,
+    resultPanels.clear,
+    stopChatTts,
+    voiceEnabled,
+    chatVoiceEnabled,
+    beginTtsHalo,
+    endTtsHalo,
+  ]);
 
   const onAsk = useCallback(async () => {
     const message = question.trim();
@@ -928,6 +1137,7 @@ export function App(): React.JSX.Element {
       return;
     }
     setQuestion('');
+    if (composerRef.current) composerRef.current.style.height = '';
     setTranscript((prev) => [...prev, { role: 'user', content: message }]);
     await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message });
     // select_project may have mounted a workspace during the turn.
@@ -959,11 +1169,13 @@ export function App(): React.JSX.Element {
 
   const onCancel = useCallback(() => {
     chatAbort.current?.abort();
+    stopChatTts();
     setStatus('Cancelling…');
-  }, []);
+  }, [stopChatTts]);
 
   const onNewConversation = useCallback(async () => {
     chatAbort.current?.abort();
+    stopChatTts();
     try {
       await fetch(`${CORE_BASE}/v1/chat/history`, { method: 'DELETE' });
     } catch {
@@ -976,18 +1188,28 @@ export function App(): React.JSX.Element {
     setError(null);
     setTranscript([]);
     setActivePinnedId(null);
-  }, []);
+    resultPanels.clear();
+  }, [resultPanels.clear, stopChatTts]);
 
   const onSaveConversation = useCallback(async () => {
+    if (pinning) return;
+    setPinning(true);
+    const updating = Boolean(activePinnedId);
     try {
       const res = await fetch(`${CORE_BASE}/v1/chat/sessions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify(activePinnedId ? { id: activePinnedId } : {}),
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(err.error === 'empty_conversation' ? 'Nothing to save yet.' : 'Could not save conversation.');
+        setError(
+          err.error === 'empty_conversation'
+            ? 'Nothing to save yet.'
+            : err.error === 'not_found'
+              ? 'That pin is gone — try pin again.'
+              : 'Could not save conversation.',
+        );
         return;
       }
       const body = (await res.json()) as {
@@ -1004,18 +1226,23 @@ export function App(): React.JSX.Element {
       if (body.session) {
         setActivePinnedId(body.session.id);
         void speakCue(
-          `Saved and pinned as “${body.session.title}”. You can reopen it from the list anytime.`,
+          updating
+            ? `Updated “${body.session.title}”.`
+            : `Saved and pinned as “${body.session.title}”. You can reopen it from the list anytime.`,
         ).catch(() => undefined);
       }
       void refreshPinnedSessions();
     } catch {
       setError('Could not save conversation.');
+    } finally {
+      setPinning(false);
     }
-  }, [refreshPinnedSessions, speakCue]);
+  }, [activePinnedId, pinning, refreshPinnedSessions, speakCue]);
 
   const onResumeConversation = useCallback(
     async (id: string) => {
       chatAbort.current?.abort();
+      stopChatTts();
       setBusy(true);
       setStatus('Catching up on that thread…');
       setError(null);
@@ -1031,6 +1258,7 @@ export function App(): React.JSX.Element {
           session?: { id: string; title: string };
           history?: Array<{ role: string; content: string }>;
           spokenCue?: string;
+          resultPanels?: ResultPanel[];
         };
         const msgs = (body.history ?? []).filter(
           (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
@@ -1041,6 +1269,11 @@ export function App(): React.JSX.Element {
         setActivity([]);
         setStatus('');
         setActivePinnedId(body.session?.id ?? id);
+        if (Array.isArray(body.resultPanels) && body.resultPanels.length > 0) {
+          resultPanels.restoreMinimized(body.resultPanels);
+        } else {
+          resultPanels.clear();
+        }
         const cue =
           body.spokenCue ??
           (body.session
@@ -1054,7 +1287,7 @@ export function App(): React.JSX.Element {
         setStatus('');
       }
     },
-    [speakCue],
+    [speakCue, resultPanels.restoreMinimized, resultPanels.clear, stopChatTts],
   );
 
   const onForgetPinned = useCallback(
@@ -1101,6 +1334,13 @@ export function App(): React.JSX.Element {
     [pendingPermission],
   );
 
+  // Stats cards + minimized result chips share one ellipse so they never stack.
+  const orbitStatsCount = statsHud.focusedId
+    ? statsHud.cards.filter((c) => c.id !== statsHud.focusedId).length
+    : statsHud.cards.length;
+  const orbitResultCount = resultPanels.items.filter((i) => i.minimized).length;
+  const orbitTotal = orbitStatsCount + orbitResultCount;
+
   return (
     <div
       className="app-shell"
@@ -1145,6 +1385,46 @@ export function App(): React.JSX.Element {
           <span className="mic-toggle-dot" aria-hidden />
           {voiceEnabled && micPermission === 'granted' ? 'Mic on' : 'Mic off'}
         </button>
+        {voiceEnabled ? (
+          <button
+            type="button"
+            className="mic-toggle wake-toggle"
+            data-active={
+              voiceState === 'listening' || voiceState === 'awakening' ? 'true' : 'false'
+            }
+            disabled={busy}
+            title="Wake Jarvis now (same as Simulate). Or hold Space 2s when not typing in chat."
+            onClick={() => {
+              void injectWake();
+            }}
+          >
+            Wake
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="mic-toggle voice-toggle"
+          data-active={
+            voiceEnabled || chatVoiceEnabled ? 'true' : 'false'
+          }
+          data-forced={voiceEnabled ? 'true' : undefined}
+          aria-pressed={voiceEnabled ? true : chatVoiceEnabled}
+          title={
+            voiceEnabled
+              ? 'Mic on — replies already spoken via the voice pipeline'
+              : chatVoiceEnabled
+                ? 'Jarvis voice on — typed replies are spoken (click to silence)'
+                : 'Jarvis voice off — typed chat is text only (click to speak replies)'
+          }
+          disabled={busy || voiceEnabled}
+          onClick={() => {
+            if (voiceEnabled) return;
+            setChatVoicePreference(!chatVoiceEnabled);
+          }}
+        >
+          <span className="mic-toggle-dot" aria-hidden />
+          {voiceEnabled || chatVoiceEnabled ? 'Voice on' : 'Voice off'}
+        </button>
         <button type="button" className="gear" onClick={() => setSettingsOpen(true)}>
           ⚙ Settings
         </button>
@@ -1167,10 +1447,21 @@ export function App(): React.JSX.Element {
           onClear={statsHud.clear}
           onFocus={statsHud.focus}
           onUnfocus={statsHud.unfocus}
+          orbitOffset={0}
+          orbitTotal={orbitTotal}
         />
         <MailPreviewHud preview={mailPreview} onDismiss={() => setMailPreview(null)} />
         <MailDraftHud draft={mailDraft} onDismiss={() => setMailDraft(null)} />
         <AutonomyHud hud={autonomyHud} onDismiss={() => setAutonomyHud(null)} />
+        <ResultPanelHud
+          items={resultPanels.items}
+          onMinimize={resultPanels.minimize}
+          onExpand={resultPanels.expand}
+          onClose={resultPanels.close}
+          orbitOffset={orbitStatsCount}
+          orbitTotal={orbitTotal}
+        />
+        <SystemVitalsHud />
         <div className="orb jarvis-visual" data-voice={voiceState}>
           <div className="ring ring-outer" />
           <div className="ring ring-mid" />
@@ -1178,6 +1469,7 @@ export function App(): React.JSX.Element {
           <SpeakingHalo
             active={voiceState === 'speaking' || ttsHalo}
             getLevel={() => pcmPlayer.current.getLevel()}
+            getSpectrum={(out) => pcmPlayer.current.getSpectrum(out)}
           />
           <div className="orb-core">
             {project && brainStatus !== 'none' ? (
@@ -1216,14 +1508,6 @@ export function App(): React.JSX.Element {
         </div>
       </main>
 
-      {chatRail.focus && (
-        <button
-          type="button"
-          className="chat-focus-scrim"
-          aria-label="Dock chat"
-          onClick={chatRail.dock}
-        />
-      )}
       <aside
         className="chat-rail"
         data-focus={chatRail.focus ? 'true' : 'false'}
@@ -1234,7 +1518,7 @@ export function App(): React.JSX.Element {
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize chat panel"
-          aria-valuemin={260}
+          aria-valuemin={280}
           aria-valuemax={720}
           aria-valuenow={chatRail.width}
           onPointerDown={chatRail.onResizePointerDown}
@@ -1244,36 +1528,87 @@ export function App(): React.JSX.Element {
           <span className="turn-count">
             {turns === 0 ? 'new conversation' : `${turns} turn${turns === 1 ? '' : 's'} of context`}
           </span>
-          <button
-            type="button"
-            className="linkish"
-            title={chatRail.focus ? 'Dock chat to the side (Esc)' : 'Center chat for focused work'}
-            onClick={chatRail.toggleFocus}
-          >
-            {chatRail.focus ? 'dock' : 'focus'}
-          </button>
-          {transcript.length > 0 && !busy && (
+          <div className="chat-head-actions">
             <button
               type="button"
-              className="linkish"
-              onClick={() => {
-                void onSaveConversation();
-              }}
+              className="chat-icon-btn"
+              data-active={chatRail.focus ? 'true' : undefined}
+              aria-label={chatRail.focus ? 'Dock chat to the side' : 'Widen chat'}
+              title={
+                chatRail.focus
+                  ? 'Dock chat to the side (Esc)'
+                  : 'Widen chat beside Jarvis for focused work'
+              }
+              onClick={chatRail.toggleFocus}
             >
-              pin
+              {chatRail.focus ? (
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"
+                  />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"
+                  />
+                </svg>
+              )}
             </button>
-          )}
-          {turns > 0 && !busy && (
-            <button
-              type="button"
-              className="linkish"
-              onClick={() => {
-                void onNewConversation();
-              }}
-            >
-              reset
-            </button>
-          )}
+            {transcript.length > 0 && !busy && (
+              <button
+                type="button"
+                className="chat-icon-btn"
+                data-pinned={activePinnedId ? 'true' : undefined}
+                aria-label={
+                  pinning
+                    ? 'Saving conversation'
+                    : activePinnedId
+                      ? 'Update pinned conversation'
+                      : 'Save and pin conversation'
+                }
+                aria-pressed={Boolean(activePinnedId)}
+                disabled={pinning}
+                title={
+                  pinning
+                    ? 'Saving…'
+                    : activePinnedId
+                      ? 'Update this pin with the latest chat'
+                      : 'Save and pin this conversation'
+                }
+                onClick={() => {
+                  void onSaveConversation();
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"
+                  />
+                </svg>
+              </button>
+            )}
+            {turns > 0 && !busy && (
+              <button
+                type="button"
+                className="chat-icon-btn"
+                aria-label="Reset conversation"
+                title="Start a new conversation"
+                onClick={() => {
+                  void onNewConversation();
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"
+                  />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
         <PinnedSessions
           sessions={pinnedSessions}
@@ -1286,7 +1621,12 @@ export function App(): React.JSX.Element {
             void onForgetPinned(id);
           }}
         />
-        <div className="transcript" aria-live="polite">
+        <div
+          ref={transcriptRef}
+          className="transcript"
+          aria-live="polite"
+          onScroll={transcriptStick.onScroll}
+        >
           {transcript.length === 0 && !busy && (
             <p className="muted transcript-empty">
               Say “Hey Jarvis” or type below — your words and Jarvis’s replies show up here.
@@ -1319,13 +1659,27 @@ export function App(): React.JSX.Element {
             void onAsk();
           }}
         >
-          <input
-            className="question-input"
-            type="text"
-            placeholder="Escribí un mensaje…"
+          <textarea
+            ref={composerRef}
+            className="question-input composer-input"
+            rows={2}
+            maxLength={4_000}
+            placeholder="Ask JARVIS anything…"
+            title="Enter to send · Shift+Enter for newline"
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
             disabled={busy}
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              const el = e.currentTarget;
+              el.style.height = 'auto';
+              el.style.height = `${String(Math.min(el.scrollHeight, 160))}px`;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (!busy) void onAsk();
+              }
+            }}
           />
           {busy ? (
             <button type="button" className="danger" onClick={onCancel}>
@@ -1342,7 +1696,10 @@ export function App(): React.JSX.Element {
         )}
       </aside>
 
-      <BackgroundJobsStrip jobs={backgroundJobs} />
+      <BackgroundJobsStrip
+        jobs={backgroundJobs}
+        {...(contextPressure !== null ? { context: contextPressure } : {})}
+      />
 
       <div
         className="drawer-scrim"
@@ -1417,20 +1774,39 @@ export function App(): React.JSX.Element {
         <section className="panel" aria-label="Voice">
           <div className="row row-between">
             <h2 className="panel-title">Voice</h2>
-            <span className="muted" title="Use the Mic toggle in the top bar">
-              {voiceEnabled && micPermission === 'granted' ? 'Mic on (top bar)' : 'Mic off (top bar)'}
+            <span className="muted" title="Use the Mic / Voice toggles in the top bar">
+              {voiceEnabled && micPermission === 'granted'
+                ? 'Mic on (top bar)'
+                : chatVoiceEnabled
+                  ? 'Mic off · Voice on'
+                  : 'Mic off · Voice off'}
             </span>
           </div>
           <p className="muted">
             State: <strong>{voiceState}</strong>
             {micPermission !== 'unknown' ? ` · permission ${micPermission}` : ''}
+            {!voiceEnabled
+              ? chatVoiceEnabled
+                ? ' · typed replies spoken'
+                : ' · typed replies silent'
+              : ''}
           </p>
           {voiceStatus && (
             <p className="muted" title="Wake / STT / TTS providers from GET /v1/voice">
               Engines:{' '}
-              <span data-ok={voiceStatus.wake.ok ? 'true' : 'false'}>
+              <span
+                data-ok={
+                  voiceStatus.wake.ok && voiceStatus.wake.provider !== 'mock-wake'
+                    ? 'true'
+                    : 'false'
+                }
+              >
                 wake {voiceStatus.wake.provider}
-                {voiceStatus.wake.ok ? '' : ' (mock/fallback)'}
+                {voiceStatus.wake.provider === 'mock-wake'
+                  ? ' (Simulate only — restart via ./init_jarvis)'
+                  : voiceStatus.wake.ok
+                    ? ''
+                    : ' (fallback)'}
               </span>
               {' · '}
               <span data-ok={voiceStatus.stt.ok ? 'true' : 'false'}>
@@ -1455,8 +1831,8 @@ export function App(): React.JSX.Element {
           )}
           <p className="muted">
             {project
-              ? 'Tip: say “Hey Jarvis”, speak a short command, then pause. Mic on/off is in the top bar.'
-              : 'No project yet — say “Hey Jarvis, open JARVIS” (or another folder name) and I will mount it.'}
+              ? 'Tip: Mic on → Wake (top bar), hold Space 2s (not while typing), or say “Hey Jarvis”. Then speak and pause.'
+              : 'No project yet — Wake (or hold Space 2s), then say “open JARVIS” (or another folder name).'}
           </p>
           <div className="row">
             <button
@@ -1464,7 +1840,7 @@ export function App(): React.JSX.Element {
               disabled={!voiceEnabled || busy}
               onClick={() => void injectWake()}
             >
-              Simulate “Hey Jarvis”
+              Wake / Simulate
             </button>
             <button
               type="button"
@@ -1552,25 +1928,60 @@ export function App(): React.JSX.Element {
             {pendingPermission.preview && (
               <pre className="permission-preview">{pendingPermission.preview}</pre>
             )}
-            <div className="row">
-              <button
-                type="button"
-                disabled={resolvingPermission}
-                onClick={() => {
-                  void onResolvePermission('approve_once');
-                }}
-              >
-                Approve once
-              </button>
-              <button
-                type="button"
-                disabled={resolvingPermission}
-                onClick={() => {
-                  void onResolvePermission('approve_session');
-                }}
-              >
-                Approve for session
-              </button>
+            {pendingPermission.reversible &&
+              (pendingPermission.level <= 1 || pendingPermission.level === 3) && (
+              <p className="muted permission-hint">
+                {pendingPermission.level === 3
+                  ? 'Prefer Approve for session — covers all public http(s) browsing for this chat.'
+                  : 'Prefer Approve for session so follow-up dig-ins in this chat do not ask again.'}
+              </p>
+            )}
+            <div className="row permission-actions">
+              {pendingPermission.reversible &&
+              (pendingPermission.level <= 1 || pendingPermission.level === 3) ? (
+                <>
+                  <button
+                    type="button"
+                    className="permission-primary"
+                    disabled={resolvingPermission}
+                    onClick={() => {
+                      void onResolvePermission('approve_session');
+                    }}
+                  >
+                    Approve for session
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolvingPermission}
+                    onClick={() => {
+                      void onResolvePermission('approve_once');
+                    }}
+                  >
+                    Approve once
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={resolvingPermission}
+                    onClick={() => {
+                      void onResolvePermission('approve_once');
+                    }}
+                  >
+                    Approve once
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolvingPermission}
+                    onClick={() => {
+                      void onResolvePermission('approve_session');
+                    }}
+                  >
+                    Approve for session
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={resolvingPermission}

@@ -25,14 +25,14 @@ by allowlist.
 
 | id | UI label | Role | Default profile | Effective model |
 | ---- | -------- | ---- | --------------- | --------------- |
-| `jarvis` | Jarvis | Orchestrate + synthesize | `opencode-kimi` (Go) → local | `kimi-k2.7-code` |
-| `coding` | Developer | Code changes / tests / git | `opencode-kimi` (Go) → local | `kimi-k2.7-code` |
+| `jarvis` | Jarvis | Orchestrate + synthesize | `opencode-kimi` (Go) → local | `kimi-k2.7-code` (override: `JARVIS_MODEL_PROFILE=opencode-grok` → `grok-4.5`) |
+| `coding` | Developer | Code changes / tests / git | `opencode-kimi` (Go) → local | same override as Jarvis |
 | `architecture` | Architecture | Read-only structure | `jarvis-local` | `qwen2.5-coder:7b-instruct` |
 | `discovery` | Discovery | Brain + grounded files | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
 | `stats` | Stats | Local metrics (git/logs/brain) | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
 | `documentation` | Documentation | Docs drafts | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
-| `spec` | Spec | SDD under `specs/` only | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
-| `web` | Web | Public http(s) research via `browser_session` only | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
+| `spec` | Spec | SDD under `specs/` only | `opencode-kimi` (Go) → local | `kimi-k2.7-code` |
+| `web` | Web | Public research via `browser_session` + `open_urls` (default browser) | `opencode-deepseek-free` (Zen) → local | `deepseek-v4-flash-free` |
 
 Alias: `developer` → `coding` on `delegate`.
 

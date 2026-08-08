@@ -62,11 +62,17 @@ export const saveConversationTool: RegisteredTool<
           title = heuristicConversationTitle(history);
         }
       }
+      const wm = ctx.store.sessionWorkingMemory();
+      const resultPanels = ctx.store.sessionResultPanels();
+      const activeProposal = ctx.store.activeProposalFolder();
       const saved = await saveCurrentConversation({
         project: ctx.project ?? ctx.store.project,
         messages: history,
         title,
         ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(wm !== undefined ? { workingMemory: wm } : {}),
+        ...(resultPanels.length > 0 ? { resultPanels } : {}),
+        ...(activeProposal !== undefined ? { activeProposal } : {}),
       });
       ctx.store.emitEvent({
         type: 'conversation.saved',

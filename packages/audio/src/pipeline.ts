@@ -8,6 +8,11 @@ export interface VoicePipelineOptions {
   stt: SpeechToTextProvider;
   /** Follow-up window without repeating the wake phrase (ms). */
   followUpMs?: number;
+  /**
+   * After wake → listening, if no speech starts within this window, drop into
+   * follow-up (button/Space wake has no residual wake-phrase audio for VAD).
+   */
+  listenNoSpeechMs?: number;
   /** Phrases that force return to sleeping (any language). */
   sleepPhrases?: readonly string[];
   onState?: (state: VoiceState, detail?: string) => void;
@@ -20,6 +25,9 @@ export interface VoicePipelineOptions {
    */
   onThinkAndSpeak?: (utterance: VoiceUtterance) => Promise<{ speakMs?: number; thinkMs?: number }>;
 }
+
+/** Default: wait this long after wake before giving up on a command. */
+export const DEFAULT_LISTEN_NO_SPEECH_MS = 8_000;
 
 const DEFAULT_SLEEP = [
   'go to sleep',
@@ -42,6 +50,7 @@ export class VoicePipeline {
   private readonly vad: VadProvider;
   private readonly stt: SpeechToTextProvider;
   private readonly followUpMs: number;
+  private readonly listenNoSpeechMs: number;
   private readonly sleepPhrases: readonly string[];
   private readonly onState: ((state: VoiceState, detail?: string) => void) | undefined;
   private readonly onWake:
@@ -56,6 +65,7 @@ export class VoicePipeline {
   private micStreaming = false;
   private followUpUntil: number | undefined;
   private followUpTimer: ReturnType<typeof setTimeout> | undefined;
+  private listenTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubWake: (() => void) | undefined;
   private abort: AbortController | undefined;
   private wakeAt = 0;
@@ -71,6 +81,7 @@ export class VoicePipeline {
     this.vad = options.vad;
     this.stt = options.stt;
     this.followUpMs = options.followUpMs ?? 45_000;
+    this.listenNoSpeechMs = options.listenNoSpeechMs ?? DEFAULT_LISTEN_NO_SPEECH_MS;
     this.sleepPhrases = options.sleepPhrases ?? DEFAULT_SLEEP;
     this.onState = options.onState;
     this.onWake = options.onWake;
@@ -112,6 +123,7 @@ export class VoicePipeline {
   async stop(): Promise<void> {
     this.enabled = false;
     this.clearFollowUp();
+    this.clearListenTimer();
     this.abort?.abort();
     this.abort = undefined;
     this.unsubWake?.();
@@ -164,7 +176,12 @@ export class VoicePipeline {
 
     if (this.state === 'listening') {
       const ev = this.vad.pushPcm(frame);
+      // Any speech cancels the post-wake no-speech timeout.
+      if (ev.type === 'speech_start' || ev.type === 'speech_continue') {
+        this.clearListenTimer();
+      }
       if (ev.type === 'speech_end') {
+        this.clearListenTimer();
         void this.handleUtterance(ev.pcm, ev.sampleRate);
       }
       return;
@@ -236,6 +253,9 @@ export class VoicePipeline {
     this.setState('awakening', ev.keyword);
     this.vad.reset();
     this.setState('listening');
+    // Button/Space wake has no wake-phrase energy; without this, silence never
+    // closes the VAD turn and UI stays on listening forever.
+    this.armListenNoSpeechTimeout();
   }
 
   private wakeRitualOwnsTurn(): boolean {
@@ -315,6 +335,7 @@ export class VoicePipeline {
   }
 
   private enterFollowUpOrSleep(reason: string): void {
+    this.clearListenTimer();
     this.vad.reset();
     this.inFollowUp = false;
     if (reason === 'answered' || reason === 'speak_done') {
@@ -330,6 +351,7 @@ export class VoicePipeline {
 
   private goToSleep(reason: string): void {
     this.clearFollowUp();
+    this.clearListenTimer();
     this.vad.reset();
     this.inFollowUp = false;
     this.setState('sleeping', reason);
@@ -344,6 +366,24 @@ export class VoicePipeline {
     if (this.followUpTimer !== undefined) {
       clearTimeout(this.followUpTimer);
       this.followUpTimer = undefined;
+    }
+  }
+
+  private armListenNoSpeechTimeout(): void {
+    this.clearListenTimer();
+    if (this.listenNoSpeechMs <= 0) return;
+    this.listenTimer = setTimeout(() => {
+      this.listenTimer = undefined;
+      if (this.state === 'listening') {
+        this.enterFollowUpOrSleep('no_speech');
+      }
+    }, this.listenNoSpeechMs);
+  }
+
+  private clearListenTimer(): void {
+    if (this.listenTimer !== undefined) {
+      clearTimeout(this.listenTimer);
+      this.listenTimer = undefined;
     }
   }
 

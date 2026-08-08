@@ -239,6 +239,9 @@ function speakConcept(
   const vs = vsClause(cmp);
   switch (concept.id) {
     case 'bookings':
+      if (metric.key.startsWith('bookings.created.')) {
+        return `${formatCount(n)} bookings created ${windowWord(metric.window)}${vs}.`;
+      }
       return `${formatCount(n)} bookings ${windowWord(metric.window)}${vs}.`;
     case 'revenue':
       return `Revenue ${formatMoney(n)} ${windowWord(metric.window)}${vs}.`;

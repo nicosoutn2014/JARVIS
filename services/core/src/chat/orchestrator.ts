@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { ChatEvent, ChatMessage, JarvisEvent, ModelProfile } from '@jarvis/contracts';
+import type {
+  ChatEvent,
+  ChatMessage,
+  JarvisEvent,
+  MemoryRecord,
+  ModelProfile,
+  Project,
+} from '@jarvis/contracts';
 import type { ModelProvider } from '@jarvis/model-gateway';
 import { getProfile } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
-import type { Project } from '@jarvis/contracts';
 import { formatMemoriesForPrompt } from '@jarvis/memory';
 import { listDossierEntries } from '../dossier/store.js';
 import { formatDossierIndexForPrompt } from '../dossier/index-text.js';
@@ -16,25 +22,37 @@ import { invokeTool, listToolDeclarations } from '../tools/registry.js';
 import type { ToolHarnessRuntime } from '../tools/types.js';
 import { isLobbyProject, lobbyProject, LOBBY_TOOLS } from '../project/lobby.js';
 import { buildPlaybookContext } from '../project/playbook.js';
+import {
+  appendJarvisEntry,
+  buildDigInEntry,
+  formatJarvisLaneForPrompt,
+} from '../session-wm/memory.js';
 import { extractLeakedToolCalls } from './leaked-tools.js';
 import {
   buildBrainToc,
   buildLobbyContext,
   buildProjectContext,
   looksLikeAccessDenial,
+  looksLikeMissingWebCapability,
   looksLikeNoInfoClaim,
   looksLikeTechnicalDump,
   looksLikeColdOpsDump,
   looksLikeVagueAnswer,
+  lastAssistantOfferedWebHandoff,
   shouldNudgeProjectTools,
   conversationalNudgeMessage,
   emptyAfterToolsNudgeMessage,
   substanceNudgeMessage,
   toolNudgeMessage,
+  userAffirmsHandoff,
+  userAsksForWebResearch,
   warmOpsBriefNudgeMessage,
+  webDelegateNudgeMessage,
 } from './system-prompt.js';
 import { expandBrainSearchOutput, expandSearchTextOutput } from './enrich-tools.js';
+import { compactMessages, createFoldState, estimateChars, perResultCap } from './context-budget.js';
 import { buildToolRoundCheckpoint } from './tool-checkpoint.js';
+import { createToolDedup, dedupableToolNames } from './tool-dedup.js';
 import { modelToolDefinitions } from './tool-schemas.js';
 
 export type StreamChatEvent =
@@ -62,6 +80,9 @@ export type StreamChatEvent =
       | { type: 'job.failed' }
       | { type: 'agent.delegated' }
       | { type: 'agent.completed' }
+      | { type: 'result.panel' }
+      | { type: 'result.panel.clear' }
+      | { type: 'context.compacted' }
     >
   | {
       type: 'model.usage';
@@ -69,6 +90,16 @@ export type StreamChatEvent =
       completionTokens?: number;
       totalTokens?: number;
       latencyMs?: number;
+      /**
+       * Transcript size and the budget that triggers folding, both in characters.
+       * They ride on `usage` rather than an event of their own so the round emits
+       * no extra yield: an added yield point reorders how a chat turn and a
+       * background job interleave over one provider, which is load-bearing.
+       * Characters, not `numCtx`: that is nominal for cloud profiles, so a bar
+       * drawn from it would sit calm while rounds were already being folded.
+       */
+      contextChars?: number;
+      contextBudget?: number;
     }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; finishReason: string };
@@ -119,7 +150,9 @@ function isStreamableJarvisEvent(ev: JarvisEvent): ev is Extract<StreamChatEvent
     ev.type === 'job.completed' ||
     ev.type === 'job.failed' ||
     ev.type === 'agent.delegated' ||
-    ev.type === 'agent.completed'
+    ev.type === 'agent.completed' ||
+    ev.type === 'result.panel' ||
+    ev.type === 'result.panel.clear'
   );
 }
 
@@ -200,7 +233,10 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     if (!brain || isLobbyProject(project)) return undefined;
     return { brainPath: brain.brainPath, noteCount: brain.stats.noteCount };
   })();
-  const messages: ChatMessage[] = [
+  const foldState = createFoldState();
+  const dedup = createToolDedup(dedupableToolNames(listToolDeclarations()));
+  let compactedRounds = 0;
+  let messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
     {
       role: 'system',
@@ -221,10 +257,10 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
 
   if (options.store.memory && !isLobbyProject(project)) {
     try {
-      const memories = await options.store.memory.searchProject(
+      const memories = await mergeMemoriesWithRecentEpisodic(
+        options.store,
         project.rootPath,
         options.userMessage,
-        { limit: 8, includeGlobal: true },
       );
       const block = formatMemoriesForPrompt(memories);
       if (block) {
@@ -245,6 +281,11 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     } catch {
       // Dossier index must never block chat.
     }
+  }
+
+  const sessionWmBlock = formatJarvisLaneForPrompt(options.store.sessionWorkingMemory());
+  if (sessionWmBlock) {
+    messages.push({ role: 'system', content: sessionWmBlock });
   }
 
   if (options.ephemeralSystem && options.ephemeralSystem.trim() !== '') {
@@ -293,17 +334,11 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
 
     const pendingToolCalls: Array<{ id: string; name: string; arguments: unknown }> = [];
     let assistantText = '';
+    let reasoningContent = '';
     let finishReason = 'stop';
     const roundStarted = Date.now();
-    // Hold streamed text when we may discard a bad refusal / vague / dump reply.
-    const holdText =
-      (!isLobbyProject(project) &&
-        shouldNudgeProjectTools(options.userMessage) &&
-        (round === 0 || didAccessNudge)) ||
-      (usedToolsThisTurn &&
-        (!didSubstanceNudge ||
-          !didConversationalNudge ||
-          (lastOpsBriefSpoken !== undefined && !didWarmOpsNudge)));
+    // Size of the prompt this round actually sends, for the client's meter.
+    const promptChars = estimateChars(messages);
     yield {
       type: 'status',
       message: round === 0 ? 'Generating…' : `Tool round ${round + 1}…`,
@@ -320,14 +355,20 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       { signal: options.signal },
     )) {
       if (event.type === 'text.delta') {
+        // Buffer until the round finishes. If this round ends in tool_calls we
+        // suppress the preamble so dig-in narration never hits the chat/TTS.
         assistantText += event.text;
-        if (!holdText) {
-          const mapped = mapProviderEvent(event);
-          if (mapped) yield mapped;
-        }
         continue;
       }
-      const mapped = mapProviderEvent(event);
+      if (event.type === 'reasoning.delta') {
+        // DeepSeek thinking — keep for tool-loop round-trip; never stream to UI.
+        reasoningContent += event.text;
+        continue;
+      }
+      const mapped = mapProviderEvent(event, {
+        contextChars: promptChars,
+        contextBudget: profile.maxContextChars,
+      });
       if (mapped) yield mapped;
       if (event.type === 'tool_call') {
         pendingToolCalls.push({
@@ -352,6 +393,29 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     }
 
     if (pendingToolCalls.length === 0) {
+      // Web research: model often says “I have no browser” or asks to confirm
+      // instead of calling delegate→web (especially on a second search).
+      const webHandoffPending =
+        userAffirmsHandoff(options.userMessage) && lastAssistantOfferedWebHandoff(messages);
+      const canWebNudge =
+        round === 0 &&
+        !isLobbyProject(project) &&
+        allowedTools.includes('delegate') &&
+        (userAsksForWebResearch(options.userMessage) || webHandoffPending) &&
+        (looksLikeMissingWebCapability(assistantText) ||
+          webHandoffPending ||
+          userAsksForWebResearch(options.userMessage)) &&
+        round + 1 < maxRounds;
+      if (canWebNudge) {
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({
+          role: 'user',
+          content: webDelegateNudgeMessage(options.userMessage),
+        });
+        yield { type: 'status', message: 'Handing off to Web…' };
+        continue;
+      }
+
       const canNudge =
         round === 0 &&
         !isLobbyProject(project) &&
@@ -438,7 +502,8 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       if (usedToolsThisTurn && assistantText.trim() === '') {
         if (!didEmptyAfterToolsNudge && round + 1 < maxRounds) {
           didEmptyAfterToolsNudge = true;
-          messages.push({ role: 'assistant', content: '' });
+          // Non-empty placeholder: OpenCode/Kimi 400 on empty assistant content.
+          messages.push({ role: 'assistant', content: '(no spoken answer yet)' });
           messages.push({ role: 'user', content: emptyAfterToolsNudgeMessage() });
           yield { type: 'status', message: 'Asking for a spoken answer…' };
           continue;
@@ -461,6 +526,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
               think: profile.think,
             },
           });
+          recordJarvisDigIn(options.store, options.userMessage, messages);
           yield { type: 'done', finishReason: 'stop' };
           return;
         }
@@ -509,7 +575,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         continue;
       }
 
-      if (holdText && assistantText) {
+      if (assistantText.trim() !== '') {
         yield { type: 'text.delta', text: assistantText };
       }
       options.store.appendAudit({
@@ -524,27 +590,43 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
           roundMs: Date.now() - roundStarted,
           totalMs: Date.now() - chatStarted,
           think: profile.think,
+          contextChars: estimateChars(messages),
+          compactedRounds,
         },
       });
+      recordJarvisDigIn(options.store, options.userMessage, messages);
       yield { type: 'done', finishReason };
       return;
     }
 
-    if (holdText && assistantText) {
-      yield { type: 'text.delta', text: assistantText };
-    }
-
+    // Tool round: keep discovery silent — do not stream "let me check…" preambles.
     messages.push({
       role: 'assistant',
-      content: assistantText,
+      content: '',
       toolCalls: pendingToolCalls.map((c) => ({
         id: c.id,
         name: c.name,
         arguments: c.arguments,
       })),
+      // DeepSeek V4 requires this on assistant+tool_calls turns.
+      reasoningContent,
     });
 
     for (const call of pendingToolCalls) {
+      // Identical repeat inside this turn: replay a trimmed copy instead of
+      // burning a round and re-filling the window with the same bytes.
+      const cached = dedup.lookup(call.name, call.arguments);
+      if (cached) {
+        usedToolsThisTurn = true;
+        messages.push({
+          role: 'tool',
+          content: cached.payload,
+          toolCallId: call.id,
+          name: call.name,
+        });
+        continue;
+      }
+
       const buffer: StreamChatEvent[] = [];
       let wake: (() => void) | undefined;
       let finished = false;
@@ -596,13 +678,34 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         const spoken = extractOpsBriefSpoken(invoked.result.output);
         if (spoken) lastOpsBriefSpoken = spoken;
       }
+      const capped = truncate(resultPayload, perResultCap(profile));
+      dedup.remember(call.name, call.arguments, capped, round + 1);
       messages.push({
         role: 'tool',
-        content: truncate(resultPayload, profile.maxContextChars),
+        content: capped,
         toolCallId: call.id,
         name: call.name,
       });
     }
+
+    // Fold older rounds once the transcript outgrows the window. Whole rounds
+    // only — a `tool` message without its `assistant` tool_calls is an orphan
+    // the gateway rejects.
+    const compacted = compactMessages(messages, {
+      budget: profile.maxContextChars,
+      state: foldState,
+    });
+    if (compacted.compactedRounds > 0) {
+      messages = compacted.messages;
+      compactedRounds += compacted.compactedRounds;
+      yield {
+        type: 'context.compacted',
+        rounds: compacted.compactedRounds,
+        totalRounds: compactedRounds,
+        contextChars: estimateChars(messages),
+      };
+    }
+
   }
 
   // Persist findings into working memory via streamed text (server/voice
@@ -612,6 +715,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     messages,
     maxRounds,
   });
+  recordJarvisDigIn(options.store, options.userMessage, messages);
   yield { type: 'text.delta', text: checkpoint };
   yield {
     type: 'error',
@@ -621,6 +725,43 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       `Say “continue” and I’ll keep going from those findings.`,
   };
   yield { type: 'done', finishReason: 'error' };
+}
+
+function recordJarvisDigIn(
+  store: CoreStore,
+  userMessage: string,
+  messages: readonly ChatMessage[],
+): void {
+  const entry = buildDigInEntry({ userMessage, messages });
+  if (!entry) return;
+  store.updateSessionWorkingMemory((wm) => appendJarvisEntry(wm, entry));
+}
+
+async function mergeMemoriesWithRecentEpisodic(
+  store: CoreStore,
+  projectRoot: string,
+  query: string,
+): Promise<MemoryRecord[]> {
+  const memory = store.memory;
+  if (!memory) return [];
+  const searched = await memory.searchProject(projectRoot, query, {
+    limit: 8,
+    includeGlobal: true,
+  });
+  let recent: MemoryRecord[] = [];
+  try {
+    recent = await memory.listRecentEpisodic(projectRoot, 4);
+  } catch {
+    recent = [];
+  }
+  const seen = new Set<string>();
+  const merged: MemoryRecord[] = [];
+  for (const m of [...recent, ...searched]) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    merged.push(m);
+  }
+  return merged.slice(0, 10);
 }
 
 /** @internal exported for unit tests */
@@ -634,13 +775,17 @@ export function extractOpsBriefSpoken(output: unknown): string | undefined {
   return trimmed;
 }
 
-function mapProviderEvent(event: ChatEvent): StreamChatEvent | null {
+function mapProviderEvent(
+  event: ChatEvent,
+  context?: { contextChars: number; contextBudget: number },
+): StreamChatEvent | null {
   switch (event.type) {
     case 'text.delta':
       return { type: 'text.delta', text: event.text };
     case 'usage':
       return {
         type: 'model.usage',
+        ...(context ?? {}),
         ...(event.promptTokens !== undefined ? { promptTokens: event.promptTokens } : {}),
         ...(event.completionTokens !== undefined
           ? { completionTokens: event.completionTokens }
@@ -651,6 +796,7 @@ function mapProviderEvent(event: ChatEvent): StreamChatEvent | null {
     case 'error':
       return { type: 'error', code: event.code, message: event.message };
     case 'tool_call':
+    case 'reasoning.delta':
     case 'done':
       return null;
     default:

@@ -148,6 +148,29 @@ describe('VoicePipeline', () => {
     await pipeline.stop();
   });
 
+  it('leaves listening for follow-up when no speech after wake', async () => {
+    vi.useFakeTimers();
+    const wake = new MockWakeWordProvider();
+    const vad = new EnergyVadProvider({ startFrames: 1, endFrames: 1, speechThreshold: 100 });
+    const stt = new MockSpeechToTextProvider({ text: 'hi', language: 'en' });
+    const pipeline = new VoicePipeline({
+      wake,
+      vad,
+      stt,
+      followUpMs: 5_000,
+      listenNoSpeechMs: 200,
+    });
+    await pipeline.start();
+    pipeline.injectWake();
+    expect(pipeline.getStatus().state).toBe('listening');
+    // Silence only — VAD never opens, so speech_end never fires.
+    pipeline.pushPcm({ samples: silence(640), sampleRate: 16_000, capturedAtMs: 1 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(pipeline.getStatus().state).toBe('follow_up_window');
+    await pipeline.stop();
+    vi.useRealTimers();
+  });
+
   it('returns to sleeping on sleep command', async () => {
     const wake = new MockWakeWordProvider();
     const vad = new EnergyVadProvider({ startFrames: 1, endFrames: 1, speechThreshold: 100 });

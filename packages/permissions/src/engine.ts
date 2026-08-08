@@ -207,24 +207,57 @@ export function createPermissionEngine(): PermissionEngine {
 }
 
 /**
- * Widen a one-off scope so a session approval covers sibling work: a nested
- * file broadens to its parent directory. A file at the project root keeps its
- * exact scope — broadening it would either grant the whole project or (as it
- * did before) produce a scope matching nothing at all, silently re-prompting
- * the user for a file they already approved for the session.
+ * Widen a one-off scope so a session approval covers sibling work:
+ * - nested file → parent directory (`write:src/a.ts` → `write:src/**`)
+ * - root file keeps its exact scope (never silently grant the whole project)
+ * - one public browse/open URL → all http(s) of that kind for the session
+ *   (`browser:https://a.com/x` → `browser:https://**`)
  */
 function broadenScopes(scopes: string[]): string[] {
-  return scopes.map((s) => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string): void => {
+    if (seen.has(s)) return;
+    seen.add(s);
+    out.push(s);
+  };
+
+  for (const s of scopes) {
     if (s.startsWith('write:') && !s.includes('*')) {
       const path = s.slice('write:'.length);
       const slash = path.lastIndexOf('/');
-      if (slash > 0) return `write:${path.slice(0, slash)}/**`;
-      return s;
+      if (slash > 0) {
+        add(`write:${path.slice(0, slash)}/**`);
+        continue;
+      }
+      add(s);
+      continue;
     }
     if (s.startsWith('exec:')) {
       const parts = s.slice('exec:'.length).split(' ');
-      if (parts.length >= 2) return `exec:${parts[0]} ${parts[1]}`;
+      if (parts.length >= 2) {
+        add(`exec:${parts[0]} ${parts[1]}`);
+        continue;
+      }
+      add(s);
+      continue;
     }
-    return s;
-  });
+    // Playwright research: one "approve for session" = browse any public http(s).
+    if (s.startsWith('browser:open:')) {
+      const url = s.slice('browser:open:'.length);
+      if (url.startsWith('https://')) add('browser:open:https://**');
+      else if (url.startsWith('http://')) add('browser:open:http://**');
+      else add(s);
+      continue;
+    }
+    if (s.startsWith('browser:') && s !== 'browser:denied') {
+      const url = s.slice('browser:'.length);
+      if (url.startsWith('https://')) add('browser:https://**');
+      else if (url.startsWith('http://')) add('browser:http://**');
+      else add(s);
+      continue;
+    }
+    add(s);
+  }
+  return out;
 }

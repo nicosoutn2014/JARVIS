@@ -53,11 +53,13 @@ export function createVoiceCapture(options: {
     }
 
     try {
+      // Wake/STT need a clean phrase — browser AEC/NS often mangle “Hey Jarvis”.
       media = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: true,
         },
         video: false,
       });
@@ -94,6 +96,11 @@ export function createVoiceCapture(options: {
     };
 
     audioCtx = new AudioContext();
+    // WKWebView / Chromium often start suspended until resume() after a gesture
+    // (Mic on). Without this, onaudioprocess never fires → wake never hears you.
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
     const source = audioCtx.createMediaStreamSource(media);
     // ScriptProcessor is deprecated but universally available without a separate
     // worklet file; swap to AudioWorklet when we ship a bundled processor.
@@ -103,10 +110,11 @@ export function createVoiceCapture(options: {
       const input = ev.inputBuffer.getChannelData(0);
       const resampled = downsampleTo16k(input, audioCtx?.sampleRate ?? 48_000);
       const pcm = floatToInt16(resampled);
-      ws.send(pcm.buffer);
+      ws.send(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
     };
     source.connect(processor);
-    processor.connect(audioCtx.destination);
+    // Keep the processor graph alive without playing mic to speakers (AEC/loop).
+    processor.connect(audioCtx.createMediaStreamDestination());
 
     const onDeviceChange = (): void => {
       try {

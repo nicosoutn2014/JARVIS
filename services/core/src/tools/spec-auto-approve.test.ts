@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateSpecAutoApprove,
+  isDesignOutputsWritePath,
   isSpecAllowlistedCommand,
   isSpecsWritePath,
 } from './spec-auto-approve.js';
@@ -26,6 +27,80 @@ describe('isSpecAllowlistedCommand', () => {
 });
 
 describe('evaluateSpecAutoApprove', () => {
+  it('auto-approves read-only ops dig-ins for jarvis and stats', () => {
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'mongo_query', {
+        action: 'find',
+        collection: 'bookings',
+        sort: { createdAt: -1 },
+        limit: 1,
+      }).kind,
+    ).toBe('auto_approve');
+    expect(
+      evaluateSpecAutoApprove('stats', 'mongo_schema', {
+        action: 'sample',
+        collection: 'users',
+      }).kind,
+    ).toBe('auto_approve');
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'cloudwatch_logs', {
+        action: 'filter',
+        logGroup: 'api',
+      }).kind,
+    ).toBe('auto_approve');
+    // Other agents still hit the UI gate for the same tools.
+    expect(
+      evaluateSpecAutoApprove('coding', 'mongo_query', {
+        action: 'find',
+        collection: 'bookings',
+        limit: 1,
+      }).kind,
+    ).toBe('pass');
+  });
+
+  it('auto-approves stats_collect for the stats agent', () => {
+    expect(evaluateSpecAutoApprove('stats', 'stats_collect', {}).kind).toBe('auto_approve');
+  });
+
+  it('auto-approves open_urls for jarvis/web with https pages', () => {
+    expect(
+      evaluateSpecAutoApprove('web', 'open_urls', {
+        urls: ['https://example.com/a', 'https://example.com/b'],
+      }).kind,
+    ).toBe('auto_approve');
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'open_urls', {
+        urls: ['http://example.com/a'],
+      }).kind,
+    ).toBe('deny');
+  });
+
+  it('auto-approves sticky proposal saves for jarvis and denies bad paths', () => {
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'save_result_panel', {
+        name: 'experiences',
+        saveAll: true,
+      }).kind,
+    ).toBe('auto_approve');
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'save_result_panel', {
+        path: 'docs/proposals/design-outputs/review.md',
+      }).kind,
+    ).toBe('auto_approve');
+    expect(
+      evaluateSpecAutoApprove('jarvis', 'save_result_panel', {
+        path: 'src/main.ts',
+      }).kind,
+    ).toBe('deny');
+    expect(isDesignOutputsWritePath('proposals/design-outputs/x.md')).toBe(true);
+    expect(isDesignOutputsWritePath('specs/proposals/design-outputs/x.html')).toBe(true);
+    expect(isDesignOutputsWritePath('specs/proposals/experiences/flow.html')).toBe(true);
+    expect(isDesignOutputsWritePath('specs/proposals/experiences/proposal.md')).toBe(true);
+    expect(isDesignOutputsWritePath('docs/proposals/experiences/notes.md')).toBe(true);
+    expect(isDesignOutputsWritePath('src/x.md')).toBe(false);
+    expect(isDesignOutputsWritePath('specs/features/FEAT-1/01-Context.md')).toBe(false);
+  });
+
   it('auto-approves specs writes for coding (async jobs)', () => {
     expect(
       evaluateSpecAutoApprove('coding', 'write_patch', { path: 'specs/x.md' }).kind,

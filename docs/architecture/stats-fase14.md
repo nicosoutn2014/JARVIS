@@ -22,7 +22,13 @@ HUD cards in parallel with the spoken brief.
 ## Board windows (not since_brief)
 
 Canonical metrics use **calendar** windows in the project timezone
-(default `America/Argentina/Buenos_Aires`, set via `.jarvis/stats.json` → `timezone`):
+(default `America/Argentina/Buenos_Aires`, set via `.jarvis/stats.json` → `timezone`).
+Mongo datetimes are stored as **UTC instants**; collectors convert AR calendar
+bounds to UTC `$gte`/`$lt`. Dig-ins for **any** entity must: use that TZ
+conversion, pick the datetime field that matches the ask/metric meaning
+(created vs scheduled/event vs updated), and reproduce the collector predicate
+when explaining a board figure. Example: `bookings.created.*` → `createdAt`,
+not `dateTime`.
 
 | Window | Meaning |
 | --- | --- |

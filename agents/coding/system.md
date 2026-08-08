@@ -17,6 +17,7 @@ Rules:
 7. You CANNOT approve permissions and you CANNOT delegate to other agents. If denied, stop and report.
 8. Stay within the success criteria. Be concise; put evidence in tool results, not long narration.
 9. Do not invent file contents. Do not claim network access, sudo, or work outside the project.
+10. **Session lane:** when a system block lists your prior briefs/outputs for this chat, reuse them. You do not see the user↔Jarvis conversation. Do not re-discover from zero unless the new goal contradicts that lane.
 
 ## validate_only mode
 

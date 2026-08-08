@@ -10,3 +10,5 @@ decisions into architecture notes and mark the proposal **done** (or archive).
 | --- | ------ | ----- |
 | [ops-copilot-next.md](./ops-copilot-next.md) | done (fase15) | Briefing, support triage, barge-in, autonomous Tech Lead — see [ops-copilot-fase15.md](../architecture/ops-copilot-fase15.md) |
 | [jarvis-full-companion.md](./jarvis-full-companion.md) | Phase 1 done | Jarvis read/ops toolbox + `mongo_query`; Phase 2 writes sketched |
+| [ops-query-panels.md](./ops-query-panels.md) | done | Generic dig-ins: `mongo_schema`, Result dock, `cloudwatch_logs` — see [ops-query-panels-fase16.md](../architecture/ops-query-panels-fase16.md) |
+| [chat-hybrid-voice.md](./chat-hybrid-voice.md) | done | Mic-off chat + “Jarvis voice” toggle — typed replies spoken via `speakViaHttp` |

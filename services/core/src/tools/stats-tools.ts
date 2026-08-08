@@ -13,6 +13,7 @@ import {
   hydrateCardFromMetric,
   hydrateCardsFromKeys,
 } from '../stats/hydrate-card.js';
+import { shouldCollectForRefresh } from '../stats/freshness.js';
 
 export const StatsSnapshotInputSchema = z.object({
   refresh: z.boolean().default(false),
@@ -21,7 +22,10 @@ export const StatsSnapshotInputSchema = z.object({
 export const statsSnapshotDeclaration: ToolDeclaration = {
   name: 'stats_snapshot',
   description:
-    'Read the latest collected project stats (metrics, concepts, comparisons, HUD cards). Prefer refresh=false; only refresh=true when the snapshot is missing or clearly stale. Does not need a collect for versus/deltas — those come from SQLite.',
+    'Read the latest collected project stats (metrics, concepts, comparisons, HUD cards). ' +
+    'Prefer refresh=false after a recent background collect. refresh=true only when missing/stale ' +
+    'or the user asks to refresh — ignored when the snapshot is fresher than ~10 min. ' +
+    'Does not need a collect for versus/deltas — those come from SQLite.',
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 120_000,
@@ -40,16 +44,13 @@ export const statsSnapshotTool: RegisteredTool<
     if (!stats?.store) {
       throw new Error('stats_unavailable: mount a project with stats enabled');
     }
-    if (input.refresh) {
+    let view = stats.getView();
+    if (!view || (input.refresh && shouldCollectForRefresh(view.collectedAt))) {
       await stats.collectNow();
+      view = stats.getView();
     }
-    const view = stats.getView();
-    if (!view) {
-      await stats.collectNow();
-    }
-    const next = stats.getView();
-    if (!next) throw new Error('stats_empty: collect produced no snapshot');
-    return StatsSnapshotViewSchema.parse(next);
+    if (!view) throw new Error('stats_empty: collect produced no snapshot');
+    return StatsSnapshotViewSchema.parse(view);
   },
 };
 

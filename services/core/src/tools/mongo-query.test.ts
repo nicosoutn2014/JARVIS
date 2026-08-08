@@ -8,8 +8,23 @@ import { secretsPathForProject } from '../stats/paths.js';
 import {
   assertReadOnlyPipeline,
   createMongoQueryTool,
+  previewMongoQuery,
 } from './mongo-query.js';
 import type { CoreStore } from '../store.js';
+
+describe('previewMongoQuery', () => {
+  it('summarizes action, collection, sort, and limit', () => {
+    expect(
+      previewMongoQuery({
+        action: 'find',
+        collection: 'bookings',
+        sort: { createdAt: -1 },
+        limit: 1,
+        filter: {},
+      }),
+    ).toBe('find bookings · sort createdAt:-1 · limit 1 · with filter');
+  });
+});
 
 describe('assertReadOnlyPipeline', () => {
   it('allows match / group / project', () => {
@@ -52,13 +67,25 @@ describe('mongo_query tool', () => {
 
     const countDocuments = vi.fn(async () => 42);
     const close = vi.fn(async () => undefined);
+    const sort = vi.fn();
+    const limit = vi.fn();
+    const toArray = vi.fn(async () => [{ _id: '1', createdAt: '2026-08-05' }]);
+    const cursor = {
+      sort: (...args: unknown[]) => {
+        sort(...args);
+        return cursor;
+      },
+      limit: (...args: unknown[]) => {
+        limit(...args);
+        return cursor;
+      },
+      toArray,
+    };
     const connect = vi.fn(async () => ({
       db: () => ({
         collection: () => ({
           countDocuments,
-          find: () => ({
-            limit: () => ({ toArray: async () => [{ _id: '1' }] }),
-          }),
+          find: () => cursor,
           aggregate: () => ({ toArray: async () => [{ n: 1 }] }),
         }),
       }),
@@ -108,5 +135,24 @@ describe('mongo_query tool', () => {
     expect(errOut.ok).toBe(false);
     expect(errOut.error).not.toMatch(/supersecret/);
     expect(errOut.error).toMatch(/mongodb:\/\/\*\*\*/);
+
+    const latest = await tool.execute(
+      {
+        action: 'find',
+        collection: 'bookings',
+        sort: { createdAt: -1 },
+        limit: 1,
+      },
+      {
+        project,
+        sessionId: 's1',
+        store: {} as CoreStore,
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    expect(latest.ok).toBe(true);
+    expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+    expect(limit).toHaveBeenCalledWith(1);
+    expect(toArray).toHaveBeenCalled();
   });
 });

@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   buildBrainToc,
   buildProjectContext,
+  lastAssistantOfferedWebHandoff,
   looksLikeAccessDenial,
   looksLikeColdOpsDump,
+  looksLikeMissingWebCapability,
   looksLikeNoInfoClaim,
   looksLikeTechnicalDump,
   looksLikeVagueAnswer,
   shouldNudgeProjectTools,
+  userAffirmsHandoff,
+  userAsksForWebResearch,
+  webDelegateNudgeMessage,
 } from './system-prompt.js';
 
 describe('buildProjectContext', () => {
@@ -75,6 +80,37 @@ describe('shouldNudgeProjectTools', () => {
     expect(shouldNudgeProjectTools('gracias')).toBe(false);
     expect(shouldNudgeProjectTools('¿Cuáles son las cancellation policies?')).toBe(true);
     expect(shouldNudgeProjectTools('What is the refund window?')).toBe(true);
+  });
+});
+
+describe('web research handoff detection', () => {
+  it('detects internet asks and skips prior-result questions', () => {
+    expect(userAsksForWebResearch('buscá en internet las últimas novedades de AI')).toBe(true);
+    expect(userAsksForWebResearch('another search on the web about payments')).toBe(true);
+    expect(userAsksForWebResearch('what did web find earlier?')).toBe(false);
+  });
+
+  it('detects false no-browser refusals and confirm-asks', () => {
+    expect(
+      looksLikeMissingWebCapability(
+        "I don't have browser tools myself — want me to hand this to Web?",
+      ),
+    ).toBe(true);
+    expect(looksLikeMissingWebCapability('Board looks quiet today.')).toBe(false);
+  });
+
+  it('treats yes after a Web offer as an affirm', () => {
+    expect(userAffirmsHandoff('dale')).toBe(true);
+    expect(userAffirmsHandoff('yes, please')).toBe(true);
+    expect(
+      lastAssistantOfferedWebHandoff([
+        {
+          role: 'assistant',
+          content: 'I cannot browse the web myself. Shall I delegate to Web?',
+        },
+      ]),
+    ).toBe(true);
+    expect(webDelegateNudgeMessage('busca noticias')).toMatch(/delegate/);
   });
 });
 

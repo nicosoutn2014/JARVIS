@@ -33,8 +33,8 @@ export function truncateSpoken(text: string, max = 280): string {
 }
 
 function spokenBudget(agentId: string): number {
-  // Board stats briefs need room for a few KPIs + versus; 280 was clipping mid-sentence.
-  if (agentId === 'stats') return 720;
+  // Board stats / web digests list several facts; 280 clips mid-list ("…unified data…").
+  if (agentId === 'stats' || agentId === 'web') return 720;
   return 280;
 }
 
