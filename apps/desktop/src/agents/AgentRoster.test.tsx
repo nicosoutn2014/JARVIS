@@ -60,21 +60,44 @@ describe('AgentRoster', () => {
     expect(html).toContain('Cancel job');
   });
 
-  it('shows the specialist LLM on chips and in the job panel', () => {
+  it('shows the specialist LLM from core agents (no hardcoded model fallback)', () => {
     const html = renderToStaticMarkup(
       <AgentRoster
-        agents={FALLBACK_AGENTS}
+        agents={[
+          {
+            id: 'coding',
+            displayName: 'Developer',
+            purpose: 'Implement',
+            model: 'grok-4.5',
+            modelDisplayName: 'Grok 4.5 (OpenCode Go)',
+            provider: 'opencode',
+          },
+        ]}
         jobs={[]}
         activeAgentId={null}
         selectedAgentId="coding"
         onSelectAgent={vi.fn()}
       />,
     );
-    expect(html).toContain('kimi-k2.7-code');
+    expect(html).toContain('grok-4.5');
     expect(html).toContain('agent-chip-model');
     expect(html).toContain('agent-job-model');
     expect(html).toContain('LLM');
     expect(html).toContain('opencode');
+  });
+
+  it('omits invented model labels while agents are still loading', () => {
+    const html = renderToStaticMarkup(
+      <AgentRoster
+        agents={[]}
+        jobs={[]}
+        activeAgentId={null}
+        selectedAgentId="jarvis"
+        onSelectAgent={vi.fn()}
+      />,
+    );
+    expect(html).not.toContain('agent-chip-model');
+    expect(html).toContain('loading…');
   });
 
   it('marks a failed chip after a failed job', () => {

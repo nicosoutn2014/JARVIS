@@ -5,73 +5,26 @@ export interface AgentInfo {
   id: string;
   displayName: string;
   purpose: string;
-  /** Effective model id that will run (after OpenCode→local fallback). */
+  /** Effective model id from GET /v1/agents (after profile override + resolve). */
   model?: string;
   modelDisplayName?: string;
   provider?: string;
   modelFallback?: boolean;
 }
 
-/** Defaults when GET /v1/agents has not loaded yet (matches harness registry). */
-const FALLBACK_MODELS: Readonly<
-  Record<string, { model: string; modelDisplayName: string; provider: string }>
-> = {
-  jarvis: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-  coding: {
-    model: 'kimi-k2.7-code',
-    modelDisplayName: 'Kimi K2 Code',
-    provider: 'opencode',
-  },
-  architecture: {
-    model: 'qwen2.5-coder:7b-instruct',
-    modelDisplayName: 'Jarvis (local)',
-    provider: 'ollama',
-  },
-  documentation: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-  discovery: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-  stats: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-  spec: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-  web: {
-    model: 'deepseek-v4-flash-free',
-    modelDisplayName: 'DeepSeek Flash Free',
-    provider: 'opencode',
-  },
-};
-
+/**
+ * Name-only skeleton while `/v1/agents` loads. Never invent model ids here —
+ * chips omit the LLM line until the core reports the real configured model.
+ */
 export const FALLBACK_AGENTS: AgentInfo[] = [
-  { id: 'jarvis', displayName: 'Jarvis', purpose: '', ...FALLBACK_MODELS.jarvis },
-  { id: 'coding', displayName: 'Developer', purpose: '', ...FALLBACK_MODELS.coding },
-  { id: 'architecture', displayName: 'Architecture', purpose: '', ...FALLBACK_MODELS.architecture },
-  { id: 'discovery', displayName: 'Discovery', purpose: '', ...FALLBACK_MODELS.discovery },
-  { id: 'stats', displayName: 'Stats', purpose: '', ...FALLBACK_MODELS.stats },
-  {
-    id: 'documentation',
-    displayName: 'Documentation',
-    purpose: '',
-    ...FALLBACK_MODELS.documentation,
-  },
-  { id: 'spec', displayName: 'Spec', purpose: '', ...FALLBACK_MODELS.spec },
-  { id: 'web', displayName: 'Web', purpose: '', ...FALLBACK_MODELS.web },
+  { id: 'jarvis', displayName: 'Jarvis', purpose: '' },
+  { id: 'coding', displayName: 'Developer', purpose: '' },
+  { id: 'architecture', displayName: 'Architecture', purpose: '' },
+  { id: 'discovery', displayName: 'Discovery', purpose: '' },
+  { id: 'stats', displayName: 'Stats', purpose: '' },
+  { id: 'documentation', displayName: 'Documentation', purpose: '' },
+  { id: 'spec', displayName: 'Spec', purpose: '' },
+  { id: 'web', displayName: 'Web', purpose: '' },
 ];
 
 /** Compact model label for chips (strip registry tags / long suffixes). */
@@ -79,13 +32,6 @@ export function shortModelLabel(model: string | undefined): string {
   if (!model || model.trim() === '') return '';
   const base = model.split('/').pop() ?? model;
   return base.replace(/-instruct$/i, '').replace(/:latest$/i, '');
-}
-
-function withModelFallback(agent: AgentInfo): AgentInfo {
-  if (agent.model && agent.model.trim() !== '') return agent;
-  const fb = FALLBACK_MODELS[agent.id];
-  if (!fb) return agent;
-  return { ...agent, ...fb };
 }
 
 function latestJobForAgent(jobs: JarvisJob[], agentId: string): JarvisJob | undefined {
@@ -130,7 +76,7 @@ export interface AgentRosterProps {
 }
 
 export function AgentRoster(props: AgentRosterProps): JSX.Element {
-  const list = (props.agents.length > 0 ? props.agents : FALLBACK_AGENTS).map(withModelFallback);
+  const list = props.agents.length > 0 ? props.agents : FALLBACK_AGENTS;
   const selected =
     props.selectedAgentId !== null
       ? (latestJobForAgent(props.jobs, props.selectedAgentId) ?? null)
@@ -151,7 +97,9 @@ export function AgentRoster(props: AgentRosterProps): JSX.Element {
             agent.purpose || agent.displayName,
             agent.modelDisplayName && agent.model
               ? `LLM: ${agent.modelDisplayName} (${agent.model})${agent.modelFallback ? ' · fallback' : ''}`
-              : undefined,
+              : agent.model
+                ? `LLM: ${agent.model}`
+                : undefined,
           ].filter(Boolean);
           return (
             <button
@@ -195,21 +143,28 @@ export function AgentRoster(props: AgentRosterProps): JSX.Element {
               Close
             </button>
           </div>
-          <p
-            className="agent-job-model"
-            title={
-              selectedAgent.modelDisplayName && selectedAgent.model
-                ? `${selectedAgent.modelDisplayName} (${selectedAgent.model})`
-                : selectedAgent.model
-            }
-          >
-            <span className="agent-job-model-label">LLM</span>
-            <span className="agent-job-model-value">
-              {shortModelLabel(selectedAgent.model) || 'unknown'}
-              {selectedAgent.provider ? ` · ${selectedAgent.provider}` : ''}
-              {selectedAgent.modelFallback ? ' · fallback' : ''}
-            </span>
-          </p>
+          {selectedAgent.model ? (
+            <p
+              className="agent-job-model"
+              title={
+                selectedAgent.modelDisplayName && selectedAgent.model
+                  ? `${selectedAgent.modelDisplayName} (${selectedAgent.model})`
+                  : selectedAgent.model
+              }
+            >
+              <span className="agent-job-model-label">LLM</span>
+              <span className="agent-job-model-value">
+                {shortModelLabel(selectedAgent.model)}
+                {selectedAgent.provider ? ` · ${selectedAgent.provider}` : ''}
+                {selectedAgent.modelFallback ? ' · fallback' : ''}
+              </span>
+            </p>
+          ) : (
+            <p className="agent-job-model muted">
+              <span className="agent-job-model-label">LLM</span>
+              <span className="agent-job-model-value">loading…</span>
+            </p>
+          )}
           {selected ? (
             <>
               <p className="agent-job-goal">{truncate(selected.goal, 220)}</p>

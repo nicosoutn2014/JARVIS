@@ -31,8 +31,8 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'jarvis',
     purpose:
       'User-facing companion + orchestrator: in-turn dig-ins with local tools; delegate fire-and-forget / write packages.',
-    // Kimi K2.7 Code via OpenCode Go; runtime falls back to local if no API key.
-    modelProfileId: 'opencode-kimi',
+    // Default Go chat model; override with JARVIS_MODEL_PROFILE (e.g. opencode-kimi).
+    modelProfileId: 'opencode-grok',
     allowedTools: [
       'find_project',
       'select_project',
@@ -71,8 +71,8 @@ const DEFINITIONS: AgentDefinition[] = [
   AgentDefinitionSchema.parse({
     id: 'coding',
     purpose: 'Implement and modify code inside the active project (Developer).',
-    // Code-tuned cloud model; falls back to local when OpenCode is offline.
-    modelProfileId: 'opencode-kimi',
+    // Same Go chat model as Jarvis unless JARVIS_MODEL_PROFILE overrides.
+    modelProfileId: 'opencode-grok',
     allowedTools: [
       ...CODE_READ_TOOLS,
       'write_patch',
@@ -223,10 +223,6 @@ export const AGENT_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   web: 'Web',
 };
 
-export function listAgentDefinitions(): readonly AgentDefinition[] {
-  return DEFINITIONS;
-}
-
 function chatProfileOverride(): string | undefined {
   const raw = process.env['JARVIS_MODEL_PROFILE']?.trim() ?? '';
   if (raw === '' || !CHAT_PROFILE_OVERRIDE_IDS.has(raw)) return undefined;
@@ -245,7 +241,12 @@ export function getAgentDefinition(id: string): AgentDefinition {
   return found;
 }
 
+/** All agents with effective model profiles (honors `JARVIS_MODEL_PROFILE`). */
+export function listAgentDefinitions(): readonly AgentDefinition[] {
+  return DEFINITIONS.map((d) => getAgentDefinition(d.id));
+}
+
 /** Specialist agents the planner / delegate may select (Jarvis itself is not a target). */
 export function listDelegatableAgents(): readonly AgentDefinition[] {
-  return DEFINITIONS.filter((d) => d.id !== 'jarvis');
+  return listAgentDefinitions().filter((d) => d.id !== 'jarvis');
 }
