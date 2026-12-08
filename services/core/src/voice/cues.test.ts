@@ -76,6 +76,7 @@ describe('looksLikeBusinessBriefAsk', () => {
   it('matches common board asks', () => {
     expect(looksLikeBusinessBriefAsk('cómo va el negocio')).toBe(true);
     expect(looksLikeBusinessBriefAsk("how's the business")).toBe(true);
+    expect(looksLikeBusinessBriefAsk("how's the app doing")).toBe(true);
     expect(looksLikeBusinessBriefAsk('brief me')).toBe(true);
     expect(looksLikeBusinessBriefAsk('thanks')).toBe(false);
   });

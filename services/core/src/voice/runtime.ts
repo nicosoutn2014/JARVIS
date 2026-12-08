@@ -264,9 +264,10 @@ export function looksLikeBusinessBriefAsk(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (t.length < 4 || t.length > 160) return false;
   return (
-    /\b(brief|board|negocio|business|ops|stats|números|numeros|kpi|sentry|inbox)\b/i.test(t) ||
+    /\b(brief|board|negocio|business|ops|stats|números|numeros|kpi|sentry|inbox|app)\b/i.test(t) ||
     /c[oó]mo\s+(va|est[aá]|anda)/i.test(t) ||
-    /how('?s| is)\s+(the\s+)?(business|board|ops)/i.test(t) ||
+    /how('?s| is)\s+(the\s+)?(business|board|ops|app)/i.test(t) ||
+    /how('?s| is)\s+it\s+going/i.test(t) ||
     /morning\s+brief|dame\s+(el\s+)?brief|brief\s+me/i.test(t)
   );
 }
@@ -394,6 +395,7 @@ async function thinkAndSpeak(args: {
 
   const signal = new AbortController().signal;
   let answer = '';
+  let modelError: string | undefined;
   try {
     for await (const ev of runChat({
       ...(project !== undefined ? { project } : {}),
@@ -414,6 +416,10 @@ async function thinkAndSpeak(args: {
           cues.onAnswerStarted();
         }
         answer += ev.text;
+      }
+      if (ev.type === 'error' && ev.code !== 'cancelled') {
+        modelError = ev.message;
+        emit({ type: 'voice.error', code: ev.code, message: ev.message });
       }
       if (ev.type === 'tool.called' || ev.type === 'agent.delegated') {
         cues.onToolOrDelegate();
@@ -476,6 +482,16 @@ async function thinkAndSpeak(args: {
     } catch {
       // Best-effort; empty answer still returns below.
     }
+  }
+
+  // Model gateway failed (e.g. OpenCode 503) with no prose — say so instead of
+  // leaving the user on a lone “On it.” ACK and an empty follow-up.
+  if (answer.trim() === '' && modelError) {
+    const short =
+      /unavailable|503|502|429|capacity|rate.?limit/i.test(modelError)
+        ? 'The model gateway is unavailable right now. Try again in a moment, or switch profile.'
+        : 'I hit a model error and could not finish that. Say the word if you want a retry.';
+    answer = short;
   }
 
   if (answer.trim() !== '') {
