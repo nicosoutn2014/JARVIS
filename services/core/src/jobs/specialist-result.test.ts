@@ -28,4 +28,16 @@ describe('parseSpecialistResult', () => {
       parseSpecialistResult('{"name":"list_files","arguments":{"path":"specs/features/"}}'),
     ).toBeUndefined();
   });
+
+  it('keeps data and sibling extras as the reusable payload', () => {
+    const withData = parseSpecialistResult(
+      '{"status":"done","summary":"Extracted.","artifacts":[],"sources":[],"errors":[],"data":{"proveedor":"ACME"}}',
+    );
+    expect(withData?.data).toEqual({ proveedor: 'ACME' });
+
+    const extras = parseSpecialistResult(
+      '{"status":"done","summary":"Extracted.","artifacts":[],"sources":[],"errors":[],"proveedor":"ACME","numero":"390"}',
+    );
+    expect(extras?.data).toEqual({ proveedor: 'ACME', numero: '390' });
+  });
 });

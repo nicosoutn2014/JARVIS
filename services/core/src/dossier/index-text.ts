@@ -18,11 +18,29 @@ export function formatDossierIndexForPrompt(entries: DossierEntryView[], max = 8
       .slice(0, 3)
       .map((f) => `${f.key}=${String(f.value)}`)
       .join(', ');
+    const hasOutput = e.data?.['output'] !== undefined;
     lines.push(
       `- [${e.freshness}] ${e.agentId} (${ageLabel}): ${e.summary.slice(0, 120)}${
         factPreview ? ` | ${factPreview}` : ''
-      }`,
+      }${hasOutput ? ' | reusable output in session_dossier' : ''}`,
     );
   }
   return lines.join('\n');
+}
+
+export function formatDossierToolHint(entries: readonly DossierEntryView[]): string {
+  if (entries.length === 0) {
+    return 'No dossier entries (or all stale). Delegate or refresh the specialist.';
+  }
+  if (entries.some((e) => e.data?.['output'] !== undefined)) {
+    return (
+      'entries[].data.output is the specialist deliverable. ' +
+      'Call present_result(kind=markdown) to show it in the HUD. ' +
+      'Do not re-delegate to reproduce a fresh/aging output.'
+    );
+  }
+  return (
+    'Use facts/summary when freshness is fresh or aging. ' +
+    'If stale, or user asks for current numbers, call stats_snapshot/stats_collect or delegate.'
+  );
 }

@@ -1,7 +1,7 @@
 ---
 id: specialist-contract
-version: 1
-updated: 2026-08-01
+version: 2
+updated: 2026-08-15
 ---
 
 # Shared specialist contract
@@ -21,7 +21,8 @@ no prose before/after):
   "summary": "One or two short English sentences Jarvis can speak to the user.",
   "artifacts": ["project-relative/paths/you/created-or-changed"],
   "sources": ["https://optional-for-web-research"],
-  "errors": []
+  "errors": [],
+  "data": {}
 }
 ```
 
@@ -34,6 +35,7 @@ Field rules:
 | `artifacts` | no | Paths you wrote/renamed/created (empty for pure research) |
 | `sources` | no | Public URLs you used (`web` agent); omit otherwise |
 | `errors` | no | Short machine-readable reasons when `failed` / `partial` |
+| `data` | no | Reusable deliverable Jarvis will show later (extractor JSON, findings object). Required when the user asked to see output. Do not leave it only in stdout. |
 
 Examples:
 
@@ -45,6 +47,9 @@ Failed (Coding, nothing changed):
 
 Done (Web):
 `{"status":"done","summary":"Mercado Pago refunds allow partial refunds within 180 days per their docs.","artifacts":[],"sources":["https://www.mercadopago.com.ar/developers/en/docs"],"errors":[]}`
+
+Done (Coding, extractor):
+`{"status":"done","summary":"Extractor returned remito 390 via native text.","artifacts":["data/inbox/remito.pdf"],"sources":[],"errors":[],"data":{"proveedor":"ACME","numero":"00002-00000390"}}`
 
 ## Hard rules
 

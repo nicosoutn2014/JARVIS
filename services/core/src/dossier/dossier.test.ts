@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { appendDossierEntry, listDossierEntries, loadDossierFile } from './store.js';
 import { classifyFreshness, defaultTtlHintMs } from './ttl.js';
 import { buildDossierFromJob } from './build-from-job.js';
-import { formatDossierIndexForPrompt } from './index-text.js';
+import { formatDossierIndexForPrompt, formatDossierToolHint } from './index-text.js';
 
 describe('dossier ttl', () => {
   it('classifies fresh / aging / stale', () => {
@@ -127,6 +127,18 @@ describe('buildDossierFromJob', () => {
     );
     expect(entry.data?.['collectedAt']).toBe('2026-08-01T12:00:00.000Z');
   });
+
+  it('stores a reusable specialist payload under data.output', () => {
+    const entry = buildDossierFromJob({
+      agentId: 'coding',
+      jobId: 'job-2',
+      goal: 'run extractor',
+      summary: 'Extractor returned remito 390.',
+      payload: { kind: 'json', output: { proveedor: 'ACME', numero: '390' } },
+    });
+    expect(entry.data?.['output']).toEqual({ proveedor: 'ACME', numero: '390' });
+    expect(entry.data?.['outputKind']).toBe('json');
+  });
 });
 
 describe('formatDossierIndexForPrompt', () => {
@@ -148,5 +160,28 @@ describe('formatDossierIndexForPrompt', () => {
     ]);
     expect(text).toContain('[fresh] stats');
     expect(text).toContain('session_dossier');
+  });
+
+  it('flags entries that have a reusable output', () => {
+    const text = formatDossierIndexForPrompt([
+      {
+        id: '2',
+        agentId: 'coding',
+        goal: 'extract',
+        at: new Date().toISOString(),
+        summary: 'Extractor returned remito 390.',
+        artifacts: [],
+        sources: [],
+        facts: [],
+        data: { output: { proveedor: 'ACME' }, outputKind: 'json' },
+        ttlHintMs: 7 * 86_400_000,
+        ageMs: 60_000,
+        freshness: 'fresh',
+      },
+    ]);
+    expect(text).toMatch(/reusable output in session_dossier/);
+    expect(formatDossierToolHint([{ data: { output: { a: 1 } } } as never])).toMatch(
+      /present_result/,
+    );
   });
 });

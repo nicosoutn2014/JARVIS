@@ -7,6 +7,7 @@ describe('specialist contract', () => {
     expect(c.id).toBe('specialist-contract');
     expect(c.body).toMatch(/SpecialistResult|"status"/i);
     expect(c.body).toMatch(/done/);
+    expect(c.body).toMatch(/"data"/);
   });
 
   it('marks only mutating agents as writers', () => {

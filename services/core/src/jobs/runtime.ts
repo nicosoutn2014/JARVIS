@@ -51,6 +51,7 @@ import {
   verifySpecFolderWritten,
 } from './verify.js';
 import { buildDossierFromJob } from '../dossier/build-from-job.js';
+import { extractJobPayload, stringifyJobPayload } from '../dossier/payload.js';
 import { appendDossierEntry } from '../dossier/store.js';
 
 export interface JobHarness {
@@ -469,6 +470,11 @@ export function createJobRuntime(store: CoreStore): JobRuntime {
 
           // Durable specialist dossier — rich facts for Jarvis reuse without re-delegate.
           if (ok) {
+            const payload = extractJobPayload({
+              assistantText,
+              ...(specialistResult !== undefined ? { specialistResult } : {}),
+              toolResults: exec.toolResults,
+            });
             try {
               const statsView =
                 input.agent.id === 'stats' ? store.stats?.getView() : undefined;
@@ -479,6 +485,7 @@ export function createJobRuntime(store: CoreStore): JobRuntime {
                 summary: noticeSummary,
                 ...(specialistResult !== undefined ? { specialistResult } : {}),
                 ...(statsView !== undefined ? { statsView } : {}),
+                ...(payload !== undefined ? { payload } : {}),
               });
               await appendDossierEntry(input.project.rootPath, dossier);
             } catch {
@@ -492,6 +499,9 @@ export function createJobRuntime(store: CoreStore): JobRuntime {
               } = await import('../session-wm/memory.js');
               const bodyParts = [
                 noticeSummary,
+                ...(payload !== undefined
+                  ? [`OUTPUT:\n${stringifyJobPayload(payload)}`]
+                  : []),
                 ...(specialistResult?.artifacts ?? []).slice(0, 8),
                 ...(specialistResult?.sources ?? []).slice(0, 8),
               ];

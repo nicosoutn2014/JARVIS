@@ -1,5 +1,6 @@
 import type { DossierFact, DossierRecord, StatsSnapshotView } from '@jarvis/contracts';
 import type { SpecialistResult } from '../jobs/specialist-result.js';
+import type { JobPayload } from './payload.js';
 import { defaultTtlHintMs } from './ttl.js';
 
 const HEADLINE_FACT_KEYS = [
@@ -30,6 +31,7 @@ export function buildDossierFromJob(options: {
   summary: string;
   specialistResult?: SpecialistResult;
   statsView?: StatsSnapshotView;
+  payload?: JobPayload;
   at?: string;
 }): Omit<DossierRecord, 'id'> {
   const result = options.specialistResult;
@@ -56,6 +58,11 @@ export function buildDossierFromJob(options: {
       headlineMetricKey: c.headlineMetricKey,
       alert: c.alert,
     }));
+  }
+
+  if (options.payload) {
+    data['output'] = options.payload.output;
+    data['outputKind'] = options.payload.kind;
   }
 
   // Always keep specialist artifacts/sources; surface artifact paths as facts too.

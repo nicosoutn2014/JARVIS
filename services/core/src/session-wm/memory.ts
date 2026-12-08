@@ -29,6 +29,7 @@ const DIG_IN_TOOLS = new Set([
   'read_service_logs',
   'search_text',
   'read_file',
+  'read_attachment',
   'list_files',
 ]);
 
@@ -38,6 +39,7 @@ const JARVIS_LANE_CHARS = 12_000;
 const AGENT_LANE_CHARS = 8_000;
 const SUMMARY_CHARS = 280;
 const LARGE_BODY_CHARS = 3_000;
+const DELEGATE_RESULT_BODY_CHARS = 6_000;
 const SMALL_BODY_CHARS = 600;
 
 export function emptySessionWorkingMemory(sessionId: string): SessionWorkingMemory {
@@ -194,7 +196,7 @@ export function buildDelegateResultEntry(options: {
 }): { agent: SessionWmLaneEntry; jarvisMirror: SessionWmLaneEntry } {
   const goal = compactFinding(options.goal, SUMMARY_CHARS);
   const summary = compactFinding(options.summary, SUMMARY_CHARS);
-  const body = compactFinding(options.body ?? options.summary, LARGE_BODY_CHARS);
+  const body = compactFinding(options.body ?? options.summary, DELEGATE_RESULT_BODY_CHARS);
   const agent: SessionWmLaneEntry = {
     at: new Date().toISOString(),
     kind: 'delegate_result',

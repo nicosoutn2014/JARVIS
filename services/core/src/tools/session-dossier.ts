@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ToolDeclaration } from '@jarvis/contracts';
 import { DossierEntryViewSchema } from '@jarvis/contracts';
 import type { RegisteredTool } from './types.js';
+import { formatDossierToolHint } from '../dossier/index-text.js';
 import { listDossierEntries } from '../dossier/store.js';
 
 export const SessionDossierInputSchema = z.object({
@@ -43,10 +44,7 @@ export const sessionDossierTool: RegisteredTool<
     const entries = filtered.slice(0, input.limit);
     return SessionDossierOutputSchema.parse({
       entries,
-      hint:
-        entries.length === 0
-          ? 'No dossier entries (or all stale). Delegate or refresh the specialist.'
-          : 'Use facts/summary when freshness is fresh or aging. If stale, or user asks for current numbers, call stats_snapshot/stats_collect or delegate.',
+      hint: formatDossierToolHint(entries),
     });
   },
 };
