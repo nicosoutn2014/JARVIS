@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChatAttachmentRefSchema } from './attachments.js';
 import { ResultPanelSchema } from './result-panel.js';
 import { SessionWorkingMemorySchema } from './session-wm.js';
 
@@ -6,6 +7,7 @@ import { SessionWorkingMemorySchema } from './session-wm.js';
 export const SavedChatMessageSchema = z.object({
   role: z.enum(['user', 'assistant']),
   content: z.string().min(1),
+  attachments: z.array(ChatAttachmentRefSchema).max(4).optional(),
 });
 
 /** Result HUD panel snapshot (restored minimized on resume). */

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import type { Socket } from 'node:net';
 import {
   createPermissionEngine,
@@ -7,7 +8,17 @@ import {
   type PermissionEngine,
 } from '@jarvis/permissions';
 import { isSandboxError } from '@jarvis/project-sandbox';
+import { CHAT_BODY_MAX_BYTES } from '@jarvis/contracts';
 import { languageReplyInstruction } from './agents/style.js';
+import {
+  attachmentBriefFromPrepared,
+  describeImagesForTextModel,
+  pickVisionProfile,
+  mergeUserMessageWithAttachments,
+  type StoredAttachment,
+  parseIncomingAttachments,
+  prepareChatAttachments,
+} from './chat/attachments.js';
 import { runChat } from './chat/orchestrator.js';
 import { createModelRuntime, type ModelRuntime } from './chat/runtime.js';
 import { AGENT_DISPLAY_NAMES, listAgentDefinitions, runTask } from './harness/index.js';
@@ -15,6 +26,7 @@ import { openAndIndexBrain } from './brain/runtime.js';
 import { inspectProject } from './inspect.js';
 import { selectProject } from './project.js';
 import { finalizeProjectMount } from './project/finalize-mount.js';
+import { pinJarvisProjectConfig } from './project/project-config.js';
 import {
   browseProjectDir,
   findProjectsByName,
@@ -72,6 +84,34 @@ function mobileProjectKey(rootPath: string): string {
   return createHash('sha256').update(rootPath).digest('hex').slice(0, 24);
 }
 
+async function resolveStoredAttachment(
+  store: CoreStore,
+  attId: string,
+  conversationId?: string,
+): Promise<StoredAttachment | undefined> {
+  const live = store.getAttachment(attId);
+  if (live) return live;
+  if (!conversationId) return undefined;
+  const { getConversation } = await import('./conversations/store.js');
+  const { conversationKeyForProject } = await import('./conversations/paths.js');
+  const { readConversationBlob } = await import('./conversations/blobs.js');
+  const saved = await getConversation(store.project, conversationId);
+  const ref = saved?.messages.flatMap((m) => m.attachments ?? []).find((a) => a.id === attId);
+  if (!saved || !ref) return undefined;
+  return readConversationBlob(conversationKeyForProject(store.project), saved.id, ref);
+}
+
+function writeStoredAttachment(res: ServerResponse, item: StoredAttachment): void {
+  const raw = gunzipSync(item.gzip);
+  res.writeHead(200, {
+    'content-type': item.ref.mime || 'application/octet-stream',
+    'content-length': raw.length,
+    'cache-control': 'private, max-age=3600',
+    'content-disposition': `inline; filename="${item.ref.name.replace(/"/g, '')}"`,
+  });
+  res.end(raw);
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -81,10 +121,9 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, limit = 1024 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
-  const limit = 1024 * 1024;
   for await (const rawChunk of req) {
     const chunk: unknown = rawChunk;
     const buf =
@@ -616,6 +655,7 @@ async function handleRequest(
         );
         const runtime = await openAndIndexBrain(store.project, brainPath);
         store.setBrain(runtime);
+        void pinJarvisProjectConfig(store.project.rootPath, { brainPath }).catch(() => undefined);
         const audit = store.appendAudit({
           sessionId: store.session.id,
           actor: 'user',
@@ -1098,9 +1138,29 @@ async function handleRequest(
 
     if (req.method === 'POST' && pathOnly === '/v1/chat') {
       const session = store.ensureSession();
-      const body = (await readJsonBody(req)) as { message?: unknown };
-      if (typeof body.message !== 'string' || body.message.trim() === '') {
+      const body = (await readJsonBody(req, CHAT_BODY_MAX_BYTES)) as {
+        message?: unknown;
+        attachments?: unknown;
+      };
+      let incoming;
+      try {
+        incoming = parseIncomingAttachments(body.attachments);
+      } catch {
+        sendJson(res, 400, { error: 'invalid_attachment' });
+        return;
+      }
+      const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
+      if (rawMessage === '' && incoming.length === 0) {
         sendJson(res, 400, { error: 'message_required' });
+        return;
+      }
+
+      let prepared;
+      try {
+        prepared = await prepareChatAttachments(incoming);
+      } catch (err: unknown) {
+        const code = err instanceof Error ? err.message.split(':')[0]! : 'invalid_attachment';
+        sendJson(res, 400, { error: code });
         return;
       }
 
@@ -1119,7 +1179,35 @@ async function handleRequest(
         connection: 'keep-alive',
       });
 
-      const userMessage = body.message.trim();
+      if (prepared.stored.length > 0) {
+        store.rememberAttachments(prepared.stored);
+        res.write(
+          `${JSON.stringify({
+            type: 'attachments.ready',
+            attachments: prepared.stored.map((item) => item.ref),
+          })}\n`,
+        );
+      }
+      let userMessage = mergeUserMessageWithAttachments(rawMessage, prepared);
+      let images = prepared.images;
+      let imageDescription: string | undefined;
+      if (images.length > 0 && !model.profile.supportsVision) {
+        res.write(`${JSON.stringify({ type: 'status', message: 'Looking at the image…' })}\n`);
+        const visionProfile = pickVisionProfile((id) => model.resolveProfile(id));
+        const described = await describeImagesForTextModel({
+          images,
+          provider: model.provider,
+          ...(visionProfile !== undefined ? { visionProfile } : {}),
+          signal: controller.signal,
+        });
+        imageDescription = described;
+        userMessage = described
+          ? `${userMessage}\n\n${described}`
+          : `${userMessage}\n\n(Attached image(s) could not be viewed by this model.)`;
+        images = [];
+      }
+      const attachmentBrief = attachmentBriefFromPrepared(prepared, imageDescription);
+      if (attachmentBrief.trim() !== '') store.rememberAttachmentBrief(attachmentBrief);
       // Captured before streaming: the finally below runs after the request may
       // have been torn down, and store.session could have changed by then.
       const sessionIdForTurn = session.id;
@@ -1135,6 +1223,7 @@ async function handleRequest(
           profile: model.profile,
           resolveProfile: (id) => model.resolveProfile(id),
           userMessage,
+          ...(images.length > 0 ? { images } : {}),
           ephemeralSystem,
           history: store.chatHistory(),
           signal: controller.signal,
@@ -1166,7 +1255,11 @@ async function handleRequest(
           });
         } else {
           // Working memory: record the turn only once it produced a reply.
-          store.appendChatTurn(userMessage, assistantText);
+          store.appendChatTurn(
+            userMessage,
+            assistantText,
+            prepared.stored.map((item) => item.ref),
+          );
         }
       }
       if (!res.writableEnded) res.end();
@@ -1258,6 +1351,7 @@ async function handleRequest(
           const saved = await saveCurrentConversation({
             project: store.project,
             messages: store.chatHistory(),
+            attachments: store.listAttachments(),
             ...(store.session?.id !== undefined ? { sessionId: store.session.id } : {}),
             ...(title !== '' ? { title } : {}),
             ...(updateId ? { id: updateId } : {}),
@@ -1302,6 +1396,58 @@ async function handleRequest(
     }
 
     {
+      const liveAtt = pathOnly.match(/^\/v1\/chat\/attachments\/([^/]+)(\/open)?$/);
+      if (liveAtt && (req.method === 'GET' || req.method === 'POST')) {
+        const item = await resolveStoredAttachment(store, decodeURIComponent(liveAtt[1]!));
+        if (!item) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        if (req.method === 'POST') {
+          try {
+            const { openAttachmentWithSystem } = await import('./chat/open-attachment.js');
+            await openAttachmentWithSystem(item);
+            sendJson(res, 200, { ok: true });
+          } catch (err: unknown) {
+            sendJson(res, 500, {
+              error: 'open_failed',
+              message: err instanceof Error ? err.message : 'open_failed',
+            });
+          }
+          return;
+        }
+        writeStoredAttachment(res, item);
+        return;
+      }
+      const savedAtt = pathOnly.match(
+        /^\/v1\/chat\/sessions\/([^/]+)\/attachments\/([^/]+)(\/open)?$/,
+      );
+      if (savedAtt && (req.method === 'GET' || req.method === 'POST')) {
+        const item = await resolveStoredAttachment(
+          store,
+          decodeURIComponent(savedAtt[2]!),
+          decodeURIComponent(savedAtt[1]!),
+        );
+        if (!item) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        if (req.method === 'POST') {
+          try {
+            const { openAttachmentWithSystem } = await import('./chat/open-attachment.js');
+            await openAttachmentWithSystem(item);
+            sendJson(res, 200, { ok: true });
+          } catch (err: unknown) {
+            sendJson(res, 500, {
+              error: 'open_failed',
+              message: err instanceof Error ? err.message : 'open_failed',
+            });
+          }
+          return;
+        }
+        writeStoredAttachment(res, item);
+        return;
+      }
       const resumeMatch = pathOnly.match(/^\/v1\/chat\/sessions\/([^/]+)\/resume$/);
       if (req.method === 'POST' && resumeMatch) {
         const id = decodeURIComponent(resumeMatch[1]!);
@@ -1313,6 +1459,14 @@ async function handleRequest(
         }
         store.ensureSession();
         store.replaceChatHistory(saved.messages);
+        const { conversationKeyForProject } = await import('./conversations/paths.js');
+        const { loadConversationBlobs } = await import('./conversations/blobs.js');
+        const refs = saved.messages.flatMap((m) => m.attachments ?? []);
+        if (refs.length > 0) {
+          store.loadAttachments(
+            await loadConversationBlobs(conversationKeyForProject(store.project), saved.id, refs),
+          );
+        }
         if (saved.workingMemory) {
           store.setSessionWorkingMemory({
             ...saved.workingMemory,

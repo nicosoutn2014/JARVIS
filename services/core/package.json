@@ -29,9 +29,11 @@
     "@jarvis/permissions": "workspace:*",
     "@jarvis/project-sandbox": "workspace:*",
     "@jarvis/tts": "workspace:*",
+    "exceljs": "^4.4.0",
     "imapflow": "^1.6.5",
     "jose": "^6.2.5",
     "mongodb": "^7.5.0",
+    "unpdf": "^1.8.1",
     "ws": "^8.18.0",
     "zod": "^4.0.0"
   },

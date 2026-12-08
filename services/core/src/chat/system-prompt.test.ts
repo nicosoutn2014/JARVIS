@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildBrainToc,
+  buildLobbyContext,
   buildProjectContext,
+  inferSpecialistAgentId,
   lastAssistantOfferedWebHandoff,
+  lastAssistantSpecialistHandoff,
+  looksLikeFakeDelegateAck,
+  looksLikeSpecialistHandoffOffer,
+  specialistDelegateGoal,
+  specialistDelegateNudgeMessage,
+  asyncDelegateFinishMessage,
   looksLikeAccessDenial,
+  looksLikeScriptRunDenial,
+  looksLikeMissingSpecialistOutput,
+  looksLikeOutputRecall,
+  scriptRunNudgeMessage,
+  specialistOutputNudgeMessage,
   looksLikeColdOpsDump,
   looksLikeMissingWebCapability,
   looksLikeNoInfoClaim,
@@ -36,6 +49,14 @@ describe('buildProjectContext', () => {
   it('appends playbook text when provided', () => {
     const text = buildProjectContext('x', '/tmp/x', undefined, 'Workflows: cc-spec');
     expect(text).toMatch(/Workflows: cc-spec/);
+  });
+});
+
+describe('buildLobbyContext', () => {
+  it('allows reopening chat attachments without a project', () => {
+    const text = buildLobbyContext();
+    expect(text).toMatch(/read_attachment/);
+    expect(text).toMatch(/find_project, select_project, and read_attachment/);
   });
 });
 
@@ -114,6 +135,119 @@ describe('web research handoff detection', () => {
   });
 });
 
+describe('specialist handoff detectors', () => {
+  it('maps UI names to delegate agentIds', () => {
+    expect(inferSpecialistAgentId("Shall I send that to Developer?")).toBe('coding');
+    expect(inferSpecialistAgentId('Spec for a City filter.')).toBe('spec');
+    expect(inferSpecialistAgentId('Hand this to Documentation')).toBe('documentation');
+  });
+
+  it('treats confirm questions as offers, not fake ACKs', () => {
+    const offer = 'Got it — Spec for a City filter on the Chef screen. Shall I send that to Spec?';
+    expect(looksLikeSpecialistHandoffOffer(offer)).toBe(true);
+    expect(looksLikeFakeDelegateAck(offer)).toBe(false);
+  });
+
+  it('flags spoken ACKs that never called delegate', () => {
+    expect(looksLikeFakeDelegateAck("Sure thing — Spec's on the FIX; I'll ping you.")).toBe(true);
+    expect(looksLikeFakeDelegateAck("Developer's on it — I'll ping you when the patch is ready.")).toBe(
+      true,
+    );
+    expect(looksLikeFakeDelegateAck('Board looks quiet today.')).toBe(false);
+  });
+
+  it('treats yes / retry after an offer as a pending handoff', () => {
+    expect(userAffirmsHandoff('reintentalo')).toBe(true);
+    expect(userAffirmsHandoff('retry')).toBe(true);
+    expect(
+      lastAssistantSpecialistHandoff([
+        {
+          role: 'assistant',
+          content: 'Got it — Spec for FEAT-109. Shall I send that to Spec?',
+        },
+      ]),
+    ).toEqual({ kind: 'offer', agentId: 'spec' });
+    expect(
+      lastAssistantSpecialistHandoff([
+        {
+          role: 'assistant',
+          content: "Sure thing — Developer's on it. I'll ping you.",
+        },
+      ]),
+    ).toEqual({ kind: 'claim', agentId: 'coding' });
+  });
+
+  it('pulls the prior user request as the delegate goal after dale', () => {
+    expect(
+      specialistDelegateGoal(
+        [
+          { role: 'user', content: 'Write a Spec for the City filter on Chef.' },
+          { role: 'assistant', content: 'Shall I send that to Spec?' },
+          { role: 'user', content: 'dale' },
+        ],
+        'dale',
+      ),
+    ).toMatch(/City filter/);
+    expect(
+      specialistDelegateGoal(
+        [
+          { role: 'user', content: 'Write a Spec for the City filter on Chef.' },
+          { role: 'assistant', content: "Sure thing — Spec's on it." },
+          {
+            role: 'user',
+            content: specialistDelegateNudgeMessage({
+              agentId: 'spec',
+              goal: 'Write a Spec for the City filter on Chef.',
+            }),
+          },
+        ],
+        'dale',
+      ),
+    ).toMatch(/City filter/);
+    expect(
+      specialistDelegateGoal(
+        [
+          { role: 'user', content: 'Write a Spec for the City filter on Chef.' },
+          {
+            role: 'user',
+            content: specialistDelegateNudgeMessage({ agentId: 'spec', goal: 'nudge' }),
+          },
+        ],
+        specialistDelegateNudgeMessage({ agentId: 'spec', goal: 'nudge' }),
+      ),
+    ).toMatch(/City filter/);
+    expect(specialistDelegateNudgeMessage({ agentId: 'spec', goal: 'draft FEAT-109' })).toMatch(
+      /agentId="spec"/,
+    );
+  });
+
+  it('builds a close-the-turn ACK only for async delegate results', () => {
+    expect(
+      asyncDelegateFinishMessage({
+        ok: true,
+        mode: 'async',
+        agentId: 'spec',
+        jobId: '11111111-1111-4111-8111-111111111111',
+      }),
+    ).toMatch(/Spec's working/);
+    expect(
+      asyncDelegateFinishMessage({
+        ok: false,
+        mode: 'async',
+        agentId: 'coding',
+      }),
+    ).toMatch(/Developer is already busy/);
+    expect(
+      asyncDelegateFinishMessage({
+        ok: true,
+        mode: 'sync',
+        agentId: 'spec',
+        jobId: '11111111-1111-4111-8111-111111111111',
+      }),
+    ).toBeUndefined();
+  });
+});
+
 describe('looksLikeAccessDenial', () => {
   it('flags false refusals in ES and EN', () => {
     expect(looksLikeAccessDenial('No tengo acceso a los archivos del proyecto.')).toBe(true);
@@ -126,6 +260,47 @@ describe('looksLikeAccessDenial', () => {
     // Curly apostrophe from some models
     expect(looksLikeAccessDenial('I don\u2019t have access to the files.')).toBe(true);
     expect(looksLikeAccessDenial('La política de cancelación es de 48h.')).toBe(false);
+  });
+});
+
+describe('looksLikeMissingSpecialistOutput', () => {
+  it('flags the dossier-has-no-JSON lecture', () => {
+    expect(
+      looksLikeMissingSpecialistOutput(
+        'The actual extracted JSON is not stored anywhere I can read directly, so I can\'t show it in the HUD yet.',
+      ),
+    ).toBe(true);
+    expect(
+      looksLikeMissingSpecialistOutput(
+        'I don\'t have the actual JSON output in memory. The dossier only records that the extractor ran, not its return value.',
+      ),
+    ).toBe(true);
+    expect(looksLikeMissingSpecialistOutput('Remito 390 is in the HUD.')).toBe(false);
+    expect(specialistOutputNudgeMessage()).toMatch(/session_dossier/);
+  });
+});
+
+describe('looksLikeOutputRecall', () => {
+  it('detects show-it / HUD / JSON follow-ups', () => {
+    expect(looksLikeOutputRecall('show it')).toBe(true);
+    expect(looksLikeOutputRecall('if you already have the output just show it')).toBe(true);
+    expect(looksLikeOutputRecall('mostrame el json en el HUD')).toBe(true);
+    expect(looksLikeOutputRecall('hola')).toBe(false);
+  });
+});
+
+describe('looksLikeScriptRunDenial', () => {
+  it('flags the cannot-run-scripts lecture', () => {
+    expect(
+      looksLikeScriptRunDenial(
+        'But since I cannot run code, I can guide you through the exact commands.',
+      ),
+    ).toBe(true);
+    expect(looksLikeScriptRunDenial('I can add a quick test runner at scripts/test_extract.py')).toBe(
+      true,
+    );
+    expect(scriptRunNudgeMessage()).toMatch(/read_attachment/);
+    expect(looksLikeScriptRunDenial('Remito 390: GLP, 120 kg.')).toBe(false);
   });
 });
 

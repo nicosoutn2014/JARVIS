@@ -8,9 +8,14 @@ import { isLobbyProject } from '../project/lobby.js';
 import {
   mergeDelegateContext,
   mergeSpecReserveContext,
+  NON_SDD_SPEC_BRIEF,
   reserveSpecFeatureFolder,
   resolveSpecPathBrief,
 } from '../project/spec-folder.js';
+import {
+  shouldForwardAttachments,
+  wrapAttachmentBrief,
+} from '../chat/attachment-brief.js';
 import type { CoreStore } from '../store.js';
 import {
   appendAgentEntry,
@@ -65,6 +70,11 @@ export const DelegateInputSchema = z.object({
   agentId: z.string().min(1),
   goal: z.string().min(1).max(4_000),
   context: z.string().max(4_000).optional(),
+  /**
+   * Forward this chat's attached PDF/image extract into the specialist brief.
+   * Omit to auto-detect from the goal. Never sent to `web`.
+   */
+  includeAttachments: z.boolean().optional(),
   /** async (default): background job + immediate return. sync: wait for result. */
   mode: z.enum(['sync', 'async']).default('async'),
 });
@@ -88,6 +98,7 @@ export const delegateDeclaration: ToolDeclaration = {
     'Up to 3 different specialists may run in parallel per project; the same agent cannot run twice at once. ' +
     'Use web for public internet research (browser; never leak project secrets). ' +
     'Default mode is async: queues a background job and returns immediately with jobId — reply to the user with a short ACK only; the core will notify when the job finishes. ' +
+    'When the specialist needs an attached PDF/image as evidence, set includeAttachments=true (or mention the file in the goal). The core injects the extract. Never for web. ' +
     'Use mode=sync only for debugging. Do not narrate specialist retries.',
   requiredLevel: 0,
   reversible: true,
@@ -150,19 +161,29 @@ export const delegateTool: RegisteredTool<
           goal: input.goal,
           ...(input.context !== undefined ? { context: input.context } : {}),
         });
-        context = mergeSpecReserveContext(input.context, reserved);
-        reservedFolder = reserved.folderRel;
-        ctx.store.appendAudit({
-          sessionId: ctx.sessionId,
-          actor: 'jarvis',
-          category: 'tool',
-          summary: `Reserved spec folder ${reserved.folderRel}`,
-          data: {
-            id: reserved.id,
-            folderRel: reserved.folderRel,
-            created: reserved.created,
-          },
-        });
+        if (reserved) {
+          context = mergeSpecReserveContext(input.context, reserved);
+          reservedFolder = reserved.folderRel;
+          ctx.store.appendAudit({
+            sessionId: ctx.sessionId,
+            actor: 'jarvis',
+            category: 'tool',
+            summary: `Reserved spec folder ${reserved.folderRel}`,
+            data: {
+              id: reserved.id,
+              folderRel: reserved.folderRel,
+              created: reserved.created,
+            },
+          });
+        } else {
+          context = mergeDelegateContext(input.context, NON_SDD_SPEC_BRIEF);
+          ctx.store.appendAudit({
+            sessionId: ctx.sessionId,
+            actor: 'jarvis',
+            category: 'tool',
+            summary: 'Spec folder reserve skipped: project is not SDD',
+          });
+        }
       } catch (err: unknown) {
         // Non-fatal: Spec can still try write_patch (parents mkdir fixed).
         const message = err instanceof Error ? err.message : 'spec_reserve_failed';
@@ -206,6 +227,22 @@ export const delegateTool: RegisteredTool<
           summary: `Spec path resolve skipped: ${message}`,
         });
       }
+    }
+
+    const brief = ctx.store.attachmentBrief();
+    if (
+      brief &&
+      shouldForwardAttachments({
+        agentId,
+        goal: input.goal,
+        ...(input.context !== undefined ? { context: input.context } : {}),
+        ...(input.includeAttachments !== undefined
+          ? { includeAttachments: input.includeAttachments }
+          : {}),
+        hasBrief: true,
+      })
+    ) {
+      context = mergeDelegateContext(context, wrapAttachmentBrief(brief));
     }
 
     if (mode === 'async') {

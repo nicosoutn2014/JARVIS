@@ -19,6 +19,27 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
     },
     required: ['path'],
   },
+  read_attachment: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['list', 'read', 'save'],
+        description:
+          'list = catalog. read = extract / vision-transcribe (default). save = write original bytes into the project (data/inbox/).',
+      },
+      id: { type: 'string', description: 'Attachment id from list or the catalog.' },
+      name: { type: 'string', description: 'Filename or substring (e.g. remito, 00002-00000390).' },
+      vision: {
+        type: 'boolean',
+        description: 'Transcribe scans/images with Kimi 2.5 (default true).',
+      },
+      dest: {
+        type: 'string',
+        description: 'Project-relative path for action=save (default data/inbox/<filename>).',
+      },
+    },
+  },
   search_text: {
     type: 'object',
     properties: {
@@ -138,6 +159,11 @@ const TOOL_PARAMETERS: Record<string, Record<string, unknown>> = {
         type: 'string',
         description:
           'Optional brief. For spec work, repeat exact folder paths and rename_path from→to when renaming.',
+      },
+      includeAttachments: {
+        type: 'boolean',
+        description:
+          'true = inject this chat’s attached PDF/image extract into the specialist. false = skip. Omit to auto-detect from the goal. Never used for web.',
       },
     },
     required: ['agentId', 'goal'],

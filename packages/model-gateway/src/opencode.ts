@@ -58,9 +58,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+type OpenAiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 interface OpenAiMessage {
   role: string;
-  content?: string | null;
+  content?: string | OpenAiContentPart[] | null;
   tool_calls?: Array<{
     id: string;
     type: 'function';
@@ -200,6 +204,19 @@ export function toOpenAiMessages(
         ...(roundTripReasoning && m.reasoningContent !== undefined
           ? { reasoning_content: m.reasoningContent }
           : {}),
+      };
+    }
+    if (m.role === 'user' && m.images && m.images.length > 0) {
+      const text = m.content.trim() === '' ? 'Please look at the attached image(s).' : m.content;
+      return {
+        role: 'user',
+        content: [
+          { type: 'text', text },
+          ...m.images.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: `data:${img.mime};base64,${img.data}` },
+          })),
+        ],
       };
     }
     return { role: m.role, content: m.content };

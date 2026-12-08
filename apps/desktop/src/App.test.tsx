@@ -11,6 +11,7 @@ describe('App', () => {
     expect(html).toContain('Activity');
     expect(html).toContain('Run task');
     expect(html).toContain('Ask Jarvis');
+    expect(html).toContain('Attach screenshot, PDF, or spreadsheet');
     expect(html).toContain('Widen chat');
     expect(html).toContain('Widen chat beside Jarvis');
     expect(html).not.toContain('chat-focus-scrim');

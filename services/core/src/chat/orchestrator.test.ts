@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { MockProvider, getProfile } from '@jarvis/model-gateway';
-import { ProjectSchema } from '@jarvis/contracts';
+import { ProjectSchema, SessionSchema } from '@jarvis/contracts';
 import { createPermissionEngine } from '@jarvis/permissions';
+import { createJobRuntime } from '../jobs/runtime.js';
 import { createCoreStore } from '../store.js';
 import { extractLeakedToolCalls, extractOpsBriefSpoken, runChat } from './orchestrator.js';
 import { emptyAfterToolsNudgeMessage } from './system-prompt.js';
@@ -240,5 +241,131 @@ describe('runChat orchestrator', () => {
     expect(finished).toBeDefined();
     expect(Number(Reflect.get(finished!.data ?? {}, 'compactedRounds'))).toBeGreaterThan(0);
     expect(Number(Reflect.get(finished!.data ?? {}, 'contextChars'))).toBeGreaterThan(0);
+  });
+
+  it('nudges a fake specialist ACK into a real delegate turn', async () => {
+    const dir = await (async () => {
+      const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+      const os = await import('node:os');
+      const path = await import('node:path');
+      const { canonicalizeRoot } = await import('@jarvis/project-sandbox');
+      const d = await mkdtemp(path.join(os.tmpdir(), 'jarvis-chat-delegate-'));
+      await mkdir(path.join(d, 'src'));
+      await writeFile(path.join(d, 'src', 'a.txt'), 'hello', 'utf8');
+      return canonicalizeRoot(d);
+    })();
+
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'chat-delegate',
+      rootPath: dir,
+      selectedAt: new Date().toISOString(),
+    });
+    const store = createCoreStore();
+    const provider = new MockProvider();
+    provider.enqueue({
+      events: [{ type: 'text.delta', text: "Sure thing — Spec's on the FIX; I'll ping you." }],
+    });
+    provider.enqueue({
+      events: [{ type: 'text.delta', text: 'On it — Spec is drafting. I will ping you.' }],
+    });
+
+    const statuses: string[] = [];
+    const texts: string[] = [];
+    for await (const e of runChat({
+      project,
+      sessionId: project.id,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      resolveProfile: () => getProfile('mock'),
+      userMessage: 'dale',
+      history: [
+        { role: 'user', content: 'Write a Spec for the City filter on Chef.' },
+        {
+          role: 'assistant',
+          content: 'Got it — Spec for a City filter on Chef. Shall I send that to Spec?',
+        },
+      ],
+      signal: new AbortController().signal,
+      permissions: createPermissionEngine(),
+    })) {
+      if (e.type === 'status') statuses.push(e.message);
+      if (e.type === 'text.delta') texts.push(e.text);
+    }
+
+    expect(statuses.some((s) => /Handing off to Spec/i.test(s))).toBe(true);
+    const spoken = texts.join('');
+    expect(spoken).toMatch(/Spec is drafting/i);
+    expect(spoken).not.toMatch(/Sure thing/i);
+  });
+
+  it('ends the chat turn as soon as async delegate returns a jobId', async () => {
+    const dir = await (async () => {
+      const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+      const os = await import('node:os');
+      const path = await import('node:path');
+      const { canonicalizeRoot } = await import('@jarvis/project-sandbox');
+      const d = await mkdtemp(path.join(os.tmpdir(), 'jarvis-chat-ack-'));
+      await mkdir(path.join(d, 'src'));
+      await writeFile(path.join(d, 'src', 'a.txt'), 'hello', 'utf8');
+      return canonicalizeRoot(d);
+    })();
+
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'chat-ack',
+      rootPath: dir,
+      selectedAt: new Date().toISOString(),
+    });
+    const session = SessionSchema.parse({
+      id: '5e8e4b2f-0c3d-4f6a-9b7e-2d3c4b5e6f70',
+      projectId: project.id,
+      startedAt: new Date().toISOString(),
+      status: 'active',
+    });
+    const store = createCoreStore();
+    store.setProject(project, session);
+    store.setJobs(createJobRuntime(store));
+    const provider = new MockProvider();
+    provider.enqueue({
+      events: [
+        {
+          type: 'tool_call',
+          call: {
+            id: 'dlg-1',
+            name: 'delegate',
+            arguments: { agentId: 'spec', goal: 'Draft a City filter spec', mode: 'async' },
+          },
+        },
+      ],
+    });
+
+    const texts: string[] = [];
+    const toolNames: string[] = [];
+    const events = [];
+    for await (const e of runChat({
+      project,
+      sessionId: session.id,
+      store,
+      provider,
+      profile: getProfile('mock'),
+      resolveProfile: () => getProfile('mock'),
+      userMessage: 'Send that to Spec',
+      signal: new AbortController().signal,
+      permissions: createPermissionEngine(),
+    })) {
+      events.push(e);
+      if (e.type === 'text.delta') texts.push(e.text);
+      if (e.type === 'tool.called') toolNames.push(e.call.toolName);
+    }
+
+    expect(events.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' });
+    expect(toolNames).toEqual(['delegate']);
+    expect(texts.join('')).toMatch(/Spec's working/);
+    expect(store.jobs?.list().some((j) => j.agentId === 'spec')).toBe(true);
+    for (const job of store.jobs?.list() ?? []) {
+      store.jobs?.cancel(job.id);
+    }
   });
 });

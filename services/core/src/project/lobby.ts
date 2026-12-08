@@ -26,7 +26,7 @@ export function ensureLobbySession(session: Session | undefined): Session {
   });
 }
 
-export const LOBBY_TOOLS = ['find_project', 'select_project'] as const;
+export const LOBBY_TOOLS = ['find_project', 'select_project', 'read_attachment'] as const;
 
 export function isLobbyProject(project: Project | undefined): boolean {
   return project === undefined || project.id === LOBBY_PROJECT_ID;

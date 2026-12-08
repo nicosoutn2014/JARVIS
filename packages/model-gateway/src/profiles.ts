@@ -48,6 +48,23 @@ export const DEFAULT_PROFILES: readonly ModelProfile[] = [
     keepAlive: '0',
   }),
   ModelProfileSchema.parse({
+    id: 'opencode-kimi-vision',
+    displayName: 'Kimi K2.5 Vision (OpenCode Go)',
+    // Same model Click&Chef ai-agent uses for image moderation (POLICY_VISION_MODEL).
+    // k2.7-code is text/tools-only; k2.5 accepts OpenAI image_url parts.
+    model: 'kimi-k2.5',
+    provider: 'opencode',
+    baseUrl: OPENCODE_GO_BASE_URL,
+    temperature: 1,
+    maxContextChars: 24_000,
+    numCtx: 32_768,
+    timeoutMs: 60_000,
+    supportsTools: false,
+    supportsVision: true,
+    think: false,
+    keepAlive: '0',
+  }),
+  ModelProfileSchema.parse({
     id: 'opencode-grok',
     displayName: 'Grok 4.5 (OpenCode Go)',
     // Go subscription — xAI Grok 4.5 (model id `grok-4.5`). Tighter Go rate
@@ -60,6 +77,7 @@ export const DEFAULT_PROFILES: readonly ModelProfile[] = [
     numCtx: 65_536,
     timeoutMs: 180_000,
     supportsTools: true,
+    supportsVision: true,
     think: false,
     keepAlive: '0',
   }),

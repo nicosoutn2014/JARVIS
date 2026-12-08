@@ -29,6 +29,8 @@ describe('ResultPanelHud', () => {
     expect(html).toContain('Minimize Top chefs');
     expect(html).toContain('Close Top chefs');
     expect(html).toContain('result-panel-dock');
+    expect(html).toContain('data-focus="1"');
+    expect(html).toContain('result-panel-tabs');
   });
 
   it('renders minimized chip on the orbit', () => {
@@ -44,6 +46,7 @@ describe('ResultPanelHud', () => {
     expect(html).toContain('Top chefs');
     expect(html).not.toContain('result-panel-dock');
     expect(html).not.toContain('result-panel-tabs');
+    expect(html).not.toContain('data-focus="1"');
   });
 
   it('shows top tabs in focus mode and hides orbit chips', () => {

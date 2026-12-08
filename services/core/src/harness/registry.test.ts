@@ -14,24 +14,24 @@ describe('agent registry — JARVIS_MODEL_PROFILE override', () => {
     else process.env[key] = prev;
   });
 
-  it('defaults Jarvis/Coding to opencode-grok', () => {
-    expect(getAgentDefinition('jarvis').modelProfileId).toBe('opencode-grok');
-    expect(getAgentDefinition('coding').modelProfileId).toBe('opencode-grok');
-  });
-
-  it('remaps Jarvis/Coding to opencode-kimi when env is set', () => {
-    process.env[key] = 'opencode-kimi';
+  it('defaults Jarvis/Coding to opencode-kimi', () => {
     expect(getAgentDefinition('jarvis').modelProfileId).toBe('opencode-kimi');
     expect(getAgentDefinition('coding').modelProfileId).toBe('opencode-kimi');
+  });
+
+  it('remaps Jarvis/Coding to opencode-grok when env is set', () => {
+    process.env[key] = 'opencode-grok';
+    expect(getAgentDefinition('jarvis').modelProfileId).toBe('opencode-grok');
+    expect(getAgentDefinition('coding').modelProfileId).toBe('opencode-grok');
     // Specialists keep their own profiles.
-    expect(getAgentDefinition('stats').modelProfileId).not.toBe('opencode-kimi');
+    expect(getAgentDefinition('stats').modelProfileId).not.toBe('opencode-grok');
   });
 
   it('listAgentDefinitions applies the same profile override (UI /v1/agents)', async () => {
     const { listAgentDefinitions } = await import('./registry.js');
-    process.env[key] = 'opencode-kimi';
+    process.env[key] = 'opencode-grok';
     const jarvis = listAgentDefinitions().find((a) => a.id === 'jarvis');
-    expect(jarvis?.modelProfileId).toBe('opencode-kimi');
+    expect(jarvis?.modelProfileId).toBe('opencode-grok');
   });
 });
 
@@ -59,6 +59,7 @@ describe('agent registry — jarvis companion tools', () => {
         'brain_search',
         'search_text',
         'read_file',
+        'read_attachment',
         'delegate',
         'mongo_query',
         'mongo_schema',

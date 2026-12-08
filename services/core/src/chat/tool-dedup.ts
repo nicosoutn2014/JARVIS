@@ -15,6 +15,7 @@ const REPLAY_CHARS = 500;
 const DEDUPABLE = new Set([
   'list_files',
   'read_file',
+  'read_attachment',
   'search_text',
   'git_status',
   'git_diff',

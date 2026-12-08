@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   AuditEntry,
+  ChatAttachmentRef,
   ChatMessage,
   JarvisEvent,
   Project,
@@ -8,6 +9,7 @@ import type {
   Session,
   SessionWorkingMemory,
 } from '@jarvis/contracts';
+import type { StoredAttachment } from './chat/attachment-codec.js';
 import { AuditEntrySchema, SessionSchema } from '@jarvis/contracts';
 import type { BrainRuntime } from './brain/runtime.js';
 import { closeBrain } from './brain/runtime.js';
@@ -86,7 +88,18 @@ export interface CoreStore {
    * evidence lives in {@link sessionWorkingMemory} lanes instead.
    */
   chatHistory(): ChatMessage[];
-  appendChatTurn(userMessage: string, assistantText: string): void;
+  appendChatTurn(
+    userMessage: string,
+    assistantText: string,
+    attachments?: ChatAttachmentRef[],
+  ): void;
+  rememberAttachments(items: StoredAttachment[]): void;
+  getAttachment(id: string): StoredAttachment | undefined;
+  listAttachments(): StoredAttachment[];
+  loadAttachments(items: StoredAttachment[]): void;
+  /** Last attached-file extract for this session (text + vision describe). */
+  rememberAttachmentBrief(text: string): void;
+  attachmentBrief(): string | undefined;
   /**
    * Persist the user half of a voice turn as soon as STT commits, so the chat
    * rail can refresh before the assistant answers. Pair with
@@ -153,6 +166,8 @@ export function createCoreStore(): CoreStore {
     pendingBrainPath: string | undefined;
     audit: AuditEntry[];
     history: ChatMessage[];
+    attachments: Map<string, StoredAttachment>;
+    attachmentBrief: string | undefined;
     sessionWm: SessionWorkingMemory | undefined;
     resultPanels: ResultPanel[];
     activeProposal: { folder: string; slug: string } | undefined;
@@ -173,6 +188,8 @@ export function createCoreStore(): CoreStore {
     pendingBrainPath: undefined,
     audit: [],
     history: [],
+    attachments: new Map(),
+    attachmentBrief: undefined,
     sessionWm: undefined,
     resultPanels: [],
     activeProposal: undefined,
@@ -247,6 +264,8 @@ export function createCoreStore(): CoreStore {
       state.project = project;
       state.session = session;
       state.history = [];
+      state.attachments.clear();
+      state.attachmentBrief = undefined;
       state.sessionWm = undefined;
       state.resultPanels = [];
       state.activeProposal = undefined;
@@ -271,6 +290,8 @@ export function createCoreStore(): CoreStore {
         status: 'active',
       });
       state.history = [];
+      state.attachments.clear();
+      state.attachmentBrief = undefined;
       state.sessionWm = undefined;
       state.resultPanels = [];
       state.activeProposal = undefined;
@@ -362,11 +383,27 @@ export function createCoreStore(): CoreStore {
     chatHistory() {
       return [...state.history];
     },
-    appendChatTurn(userMessage, assistantText) {
+    appendChatTurn(userMessage, assistantText, attachments) {
       if (assistantText.trim() === '') return;
-      state.history.push({ role: 'user', content: userMessage });
+      state.history.push({
+        role: 'user',
+        content: userMessage,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      });
       state.history.push({ role: 'assistant', content: assistantText });
       trimHistory();
+    },
+    rememberAttachments(items) {
+      for (const item of items) state.attachments.set(item.ref.id, item);
+    },
+    getAttachment(id) {
+      return state.attachments.get(id);
+    },
+    listAttachments() {
+      return [...state.attachments.values()];
+    },
+    loadAttachments(items) {
+      for (const item of items) state.attachments.set(item.ref.id, item);
     },
     appendUserMessage(userMessage) {
       const trimmed = userMessage.trim();
@@ -390,12 +427,26 @@ export function createCoreStore(): CoreStore {
         if (m.role !== 'user' && m.role !== 'assistant') continue;
         const content = m.content.trim();
         if (content === '') continue;
-        next.push({ role: m.role, content });
+        next.push({
+          role: m.role,
+          content,
+          ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+        });
       }
       state.history = next.slice(-40);
     },
+    rememberAttachmentBrief(text) {
+      const trimmed = text.trim();
+      if (trimmed === '') return;
+      state.attachmentBrief = trimmed;
+    },
+    attachmentBrief() {
+      return state.attachmentBrief;
+    },
     clearChatHistory() {
       state.history = [];
+      state.attachments.clear();
+      state.attachmentBrief = undefined;
       state.sessionWm = undefined;
       state.resultPanels = [];
       state.activeProposal = undefined;

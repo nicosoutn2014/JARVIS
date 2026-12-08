@@ -5,6 +5,11 @@ export {
   ReadFileOutputSchema,
   detectBinary,
 } from './read-file.js';
+export {
+  readAttachmentTool,
+  ReadAttachmentInputSchema,
+  ReadAttachmentOutputSchema,
+} from './read-attachment.js';
 export { searchTextTool, SearchTextInputSchema, SearchTextOutputSchema } from './search-text.js';
 export {
   writePatchTool,

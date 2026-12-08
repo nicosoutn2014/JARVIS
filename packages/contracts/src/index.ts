@@ -20,3 +20,4 @@ export * from './autonomy.js';
 export * from './conversation.js';
 export * from './session-wm.js';
 export * from './result-panel.js';
+export * from './attachments.js';

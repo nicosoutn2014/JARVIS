@@ -24,7 +24,15 @@ import { DevicesPanel } from './devices/DevicesPanel.js';
 import { LanPairingButton } from './devices/LanPairingButton.js';
 import { ProjectBrowser } from './project/ProjectBrowser.js';
 import { ChatMarkdown } from './chat/ChatMarkdown.js';
+import { ChatAttachments, type TranscriptAttachment } from './chat/ChatAttachments.js';
+import { ChatComposer } from './chat/ChatComposer.js';
 import { PinnedSessions, type PinnedSessionSummary } from './chat/PinnedSessions.js';
+import {
+  ingestAttachmentFiles,
+  revokePending,
+  toWireAttachments,
+  type PendingAttachment,
+} from './chat/pending-attachments.js';
 import { useChatRailLayout } from './chat/useChatRailLayout.js';
 import { useStickToBottom } from './chat/useStickToBottom.js';
 import { AgentRoster, type AgentInfo } from './agents/AgentRoster.js';
@@ -110,6 +118,7 @@ type StreamEvent =
       type: 'verification.completed';
       result: { outcome: 'passed' | 'failed' | 'unverified'; summary: string };
     }
+  | { type: 'attachments.ready'; attachments: HistoryAttachment[] }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; finishReason: string }
   | {
@@ -123,6 +132,60 @@ type StreamEvent =
   | JarvisEvent;
 
 type PermissionDecision = 'approve_once' | 'approve_session' | 'reject' | 'cancel';
+
+type HistoryAttachment = { id: string; name: string; kind: string };
+
+function attachmentHref(id: string, sessionId: string | null): string {
+  return sessionId
+    ? `${CORE_BASE}/v1/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}`
+    : `${CORE_BASE}/v1/chat/attachments/${encodeURIComponent(id)}`;
+}
+
+function toTranscriptAttachment(
+  a: HistoryAttachment,
+  sessionId: string | null,
+  previewUrl?: string,
+): TranscriptAttachment {
+  const href = attachmentHref(a.id, sessionId);
+  return {
+    id: a.id,
+    name: a.name,
+    kind: a.kind,
+    href,
+    ...(a.kind === 'image' || previewUrl
+      ? { previewUrl: previewUrl ?? href }
+      : {}),
+  };
+}
+
+function historyToTranscript(
+  msgs: Array<{ role: string; content: string; attachments?: HistoryAttachment[] }>,
+  sessionId: string | null,
+): Array<{
+  role: string;
+  content: string;
+  attachments?: TranscriptAttachment[];
+}> {
+  return msgs
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '')
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+      ...(m.attachments && m.attachments.length > 0
+        ? { attachments: m.attachments.map((a) => toTranscriptAttachment(a, sessionId)) }
+        : {}),
+    }));
+}
+
+function displayUserBubble(content: string): string {
+  const markers = ['\n\n[Attached files]', '\n\n[Image description]'];
+  let cut = content.length;
+  for (const marker of markers) {
+    const idx = content.indexOf(marker);
+    if (idx !== -1 && idx < cut) cut = idx;
+  }
+  return content.slice(0, cut);
+}
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -173,7 +236,14 @@ export function App(): React.JSX.Element {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [transcript, setTranscript] = useState<Array<{ role: string; content: string }>>([]);
+  const [transcript, setTranscript] = useState<
+    Array<{
+      role: string;
+      content: string;
+      attachments?: TranscriptAttachment[];
+    }>
+  >([]);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [pinnedSessions, setPinnedSessions] = useState<PinnedSessionSummary[]>([]);
   const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
@@ -443,15 +513,14 @@ export function App(): React.JSX.Element {
     try {
       const res = await fetch(`${CORE_BASE}/v1/chat/history`);
       if (!res.ok) return;
-      const body = (await res.json()) as { history?: Array<{ role: string; content: string }> };
-      const msgs = (body.history ?? []).filter(
-        (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
-      );
-      setTranscript(msgs);
+      const body = (await res.json()) as {
+        history?: Array<{ role: string; content: string; attachments?: HistoryAttachment[] }>;
+      };
+      setTranscript(historyToTranscript(body.history ?? [], activePinnedId));
     } catch {
       // Transcript is a view; never block on it.
     }
-  }, []);
+  }, [activePinnedId]);
 
   const refreshPinnedSessions = useCallback(async () => {
     try {
@@ -893,7 +962,7 @@ export function App(): React.JSX.Element {
     }
   }, [selectProjectPath]);
 
-  const runNdjsonStream = useCallback(async (url: string, body: Record<string, string>) => {
+  const runNdjsonStream = useCallback(async (url: string, body: Record<string, unknown>) => {
     // New ask cancels any leftover spoken reply from the previous turn.
     stopChatTts();
     setBusy(true);
@@ -942,7 +1011,24 @@ export function App(): React.JSX.Element {
           } catch {
             continue;
           }
-          if (event.type === 'status') {
+          if (event.type === 'attachments.ready') {
+            setTranscript((prev) => {
+              const next = [...prev];
+              for (let i = next.length - 1; i >= 0; i--) {
+                const row = next[i];
+                if (row?.role !== 'user') continue;
+                next[i] = {
+                  ...row,
+                  attachments: event.attachments.map((a) => {
+                    const prior = row.attachments?.find((x) => x.name === a.name);
+                    return toTranscriptAttachment(a, activePinnedId, prior?.previewUrl);
+                  }),
+                };
+                break;
+              }
+              return next;
+            });
+          } else if (event.type === 'status') {
             setStatus(event.message);
           } else if (event.type === 'permission.requested') {
             setPendingPermission(event.request);
@@ -1120,6 +1206,7 @@ export function App(): React.JSX.Element {
       }
     }
   }, [
+    activePinnedId,
     refreshHistory,
     resultPanels.pushPanel,
     resultPanels.clear,
@@ -1132,14 +1219,30 @@ export function App(): React.JSX.Element {
 
   const onAsk = useCallback(async () => {
     const message = question.trim();
-    if (message === '') {
-      setError('Enter a question');
+    if (message === '' && pendingAttachments.length === 0) {
+      setError('Enter a question or attach a file');
       return;
     }
+    const attachments = pendingAttachments;
     setQuestion('');
+    setPendingAttachments([]);
     if (composerRef.current) composerRef.current.style.height = '';
-    setTranscript((prev) => [...prev, { role: 'user', content: message }]);
-    await runNdjsonStream(`${CORE_BASE}/v1/chat`, { message });
+    setTranscript((prev) => [
+      ...prev,
+      {
+        role: 'user',
+        content: message === '' ? attachments.map((a) => a.name).join(', ') : message,
+        attachments: attachments.map((a) => ({
+          name: a.name,
+          kind: a.kind,
+          ...(a.previewUrl !== undefined ? { previewUrl: a.previewUrl } : {}),
+        })),
+      },
+    ]);
+    await runNdjsonStream(`${CORE_BASE}/v1/chat`, {
+      message,
+      ...(attachments.length > 0 ? { attachments: await toWireAttachments(attachments) } : {}),
+    });
     // select_project may have mounted a workspace during the turn.
     try {
       const res = await fetch(`${CORE_BASE}/v1/project`);
@@ -1150,7 +1253,7 @@ export function App(): React.JSX.Element {
     } catch {
       // ignore
     }
-  }, [question, runNdjsonStream]);
+  }, [question, pendingAttachments, runNdjsonStream]);
 
   const onRunTask = useCallback(async () => {
     if (!project) {
@@ -1188,6 +1291,10 @@ export function App(): React.JSX.Element {
     setError(null);
     setTranscript([]);
     setActivePinnedId(null);
+    setPendingAttachments((prev) => {
+      revokePending(prev);
+      return [];
+    });
     resultPanels.clear();
   }, [resultPanels.clear, stopChatTts]);
 
@@ -1214,14 +1321,10 @@ export function App(): React.JSX.Element {
       }
       const body = (await res.json()) as {
         session?: { id: string; title: string };
-        history?: Array<{ role: string; content: string }>;
+        history?: Array<{ role: string; content: string; attachments?: HistoryAttachment[] }>;
       };
       if (body.history) {
-        setTranscript(
-          body.history.filter(
-            (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
-          ),
-        );
+        setTranscript(historyToTranscript(body.history, body.session?.id ?? activePinnedId));
       }
       if (body.session) {
         setActivePinnedId(body.session.id);
@@ -1256,13 +1359,11 @@ export function App(): React.JSX.Element {
         }
         const body = (await res.json()) as {
           session?: { id: string; title: string };
-          history?: Array<{ role: string; content: string }>;
+          history?: Array<{ role: string; content: string; attachments?: HistoryAttachment[] }>;
           spokenCue?: string;
           resultPanels?: ResultPanel[];
         };
-        const msgs = (body.history ?? []).filter(
-          (m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '',
-        );
+        const msgs = historyToTranscript(body.history ?? [], body.session?.id ?? id);
         setTranscript(msgs);
         setTurns(Math.floor(msgs.filter((m) => m.role === 'user').length));
         setAnswer('');
@@ -1512,6 +1613,22 @@ export function App(): React.JSX.Element {
         className="chat-rail"
         data-focus={chatRail.focus ? 'true' : 'false'}
         aria-label="Conversation"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files?.length) return;
+          e.preventDefault();
+          void ingestAttachmentFiles(pendingAttachments, Array.from(e.dataTransfer.files)).then(
+            (merged) => {
+              if (merged.error) setError(merged.error);
+              setPendingAttachments(merged.attachments);
+            },
+          );
+        }}
       >
         <div
           className="chat-resize-handle"
@@ -1529,6 +1646,17 @@ export function App(): React.JSX.Element {
             {turns === 0 ? 'new conversation' : `${turns} turn${turns === 1 ? '' : 's'} of context`}
           </span>
           <div className="chat-head-actions">
+            <PinnedSessions
+              sessions={pinnedSessions}
+              activeId={activePinnedId}
+              busy={busy}
+              onResume={(id) => {
+                void onResumeConversation(id);
+              }}
+              onForget={(id) => {
+                void onForgetPinned(id);
+              }}
+            />
             <button
               type="button"
               className="chat-icon-btn"
@@ -1557,11 +1685,12 @@ export function App(): React.JSX.Element {
                 </svg>
               )}
             </button>
-            {transcript.length > 0 && !busy && (
+            {((transcript.length > 0 && !busy) || pinning) && (
               <button
                 type="button"
                 className="chat-icon-btn"
-                data-pinned={activePinnedId ? 'true' : undefined}
+                data-pinned={activePinnedId && !pinning ? 'true' : undefined}
+                data-busy={pinning ? 'true' : undefined}
                 aria-label={
                   pinning
                     ? 'Saving conversation'
@@ -1569,6 +1698,7 @@ export function App(): React.JSX.Element {
                       ? 'Update pinned conversation'
                       : 'Save and pin conversation'
                 }
+                aria-busy={pinning}
                 aria-pressed={Boolean(activePinnedId)}
                 disabled={pinning}
                 title={
@@ -1582,12 +1712,16 @@ export function App(): React.JSX.Element {
                   void onSaveConversation();
                 }}
               >
-                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"
-                  />
-                </svg>
+                {pinning ? (
+                  <span className="chat-icon-btn-spinner" aria-hidden="true" />
+                ) : (
+                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"
+                    />
+                  </svg>
+                )}
               </button>
             )}
             {turns > 0 && !busy && (
@@ -1610,17 +1744,6 @@ export function App(): React.JSX.Element {
             )}
           </div>
         </div>
-        <PinnedSessions
-          sessions={pinnedSessions}
-          activeId={activePinnedId}
-          busy={busy}
-          onResume={(id) => {
-            void onResumeConversation(id);
-          }}
-          onForget={(id) => {
-            void onForgetPinned(id);
-          }}
-        />
         <div
           ref={transcriptRef}
           className="transcript"
@@ -1634,7 +1757,14 @@ export function App(): React.JSX.Element {
           )}
           {transcript.map((m, i) => (
             <div key={i} className={`msg msg-${m.role}`}>
-              {m.role === 'assistant' ? <ChatMarkdown content={m.content} /> : m.content}
+              {m.attachments && m.attachments.length > 0 && (
+                <ChatAttachments attachments={m.attachments} onError={setError} />
+              )}
+              {m.role === 'assistant' ? (
+                <ChatMarkdown content={m.content} />
+              ) : (
+                displayUserBubble(m.content)
+              )}
             </div>
           ))}
           {busy && (
@@ -1652,43 +1782,19 @@ export function App(): React.JSX.Element {
             </div>
           )}
         </div>
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault();
+        <ChatComposer
+          value={question}
+          busy={busy}
+          attachments={pendingAttachments}
+          composerRef={composerRef}
+          onChange={setQuestion}
+          onAttachmentsChange={setPendingAttachments}
+          onError={setError}
+          onSubmit={() => {
             void onAsk();
           }}
-        >
-          <textarea
-            ref={composerRef}
-            className="question-input composer-input"
-            rows={2}
-            maxLength={4_000}
-            placeholder="Ask JARVIS anything…"
-            title="Enter to send · Shift+Enter for newline"
-            value={question}
-            disabled={busy}
-            onChange={(e) => {
-              setQuestion(e.target.value);
-              const el = e.currentTarget;
-              el.style.height = 'auto';
-              el.style.height = `${String(Math.min(el.scrollHeight, 160))}px`;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (!busy) void onAsk();
-              }
-            }}
-          />
-          {busy ? (
-            <button type="button" className="danger" onClick={onCancel}>
-              Stop
-            </button>
-          ) : (
-            <button type="submit">Ask</button>
-          )}
-        </form>
+          onCancel={onCancel}
+        />
         {error && (
           <p className="error" role="alert">
             {error}

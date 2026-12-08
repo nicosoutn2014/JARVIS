@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChatAttachmentRefSchema } from './attachments.js';
 
 /** Configurable profile — never hardcode model ids in call sites. */
 export const ModelProfileSchema = z.object({
@@ -17,6 +18,8 @@ export const ModelProfileSchema = z.object({
   maxContextChars: z.number().int().positive().default(24_000),
   timeoutMs: z.number().int().positive().default(120_000),
   supportsTools: z.boolean().default(true),
+  /** OpenAI-style image_url parts. Off for text-only models (Kimi code, DeepSeek Flash). */
+  supportsVision: z.boolean().default(false),
   /**
    * Qwen3-style reasoning. Off by default for interactive latency;
    * enable only when quality needs the thinking trace.
@@ -59,12 +62,22 @@ export const ModelToolCallSchema = z.object({
   arguments: z.unknown(),
 });
 
+export const ChatImagePartSchema = z.object({
+  mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  data: z.string().min(1),
+  name: z.string().min(1).max(240).optional(),
+});
+
 export const ChatMessageSchema = z.object({
   role: ChatRoleSchema,
   content: z.string().default(''),
   toolCallId: z.string().optional(),
   toolCalls: z.array(ModelToolCallSchema).optional(),
   name: z.string().optional(),
+  /** Current-turn screenshots only — never persist these on history. */
+  images: z.array(ChatImagePartSchema).max(4).optional(),
+  /** Saved/restored file refs (no bytes). */
+  attachments: z.array(ChatAttachmentRefSchema).max(4).optional(),
   /**
    * DeepSeek V4 thinking mode: assistant turns that issued tool_calls must
    * round-trip `reasoning_content` on every subsequent request or the API
@@ -109,6 +122,7 @@ export type ModelHealth = z.infer<typeof ModelHealthSchema>;
 export type ChatRole = z.infer<typeof ChatRoleSchema>;
 export type ModelToolDefinition = z.infer<typeof ModelToolDefinitionSchema>;
 export type ModelToolCall = z.infer<typeof ModelToolCallSchema>;
+export type ChatImagePart = z.infer<typeof ChatImagePartSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 export type ChatEvent = z.infer<typeof ChatEventSchema>;

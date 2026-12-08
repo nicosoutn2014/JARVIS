@@ -1,5 +1,7 @@
 import type { ChatMessage } from '@jarvis/contracts';
 import { loadAgentPrompt, type AgentPrompt } from '../agents/load.js';
+import { AGENT_DISPLAY_NAMES } from '../harness/registry.js';
+import { looksLikeOrchestratorNudge } from '../project/spec-folder.js';
 
 /**
  * The Jarvis system prompt lives in `agents/jarvis/system.md`, not here, so a
@@ -119,7 +121,8 @@ export function buildBrainToc(notes: readonly BrainTocNote[], maxChars = 2_000):
 export function buildLobbyContext(): string {
   return `No project is mounted yet. You may answer general questions.
 To work on a codebase: use find_project with the folder name the user gives, then select_project with the chosen path (or unique name).
-Do not invent file contents. Until a project is selected, only find_project and select_project are available.`;
+Chat files already attached are available via read_attachment — do not ask to re-send or copy them into a repo.
+Do not invent file contents. Until a project is selected, only find_project, select_project, and read_attachment are available.`;
 }
 
 /** True when the user is asking something that almost certainly needs project tools. */
@@ -155,6 +158,21 @@ export function looksLikeAccessDenial(assistantText: string): boolean {
   );
 }
 
+/** False refusal: Jarvis lectures instead of extracting or delegating a script run. */
+export function looksLikeScriptRunDenial(assistantText: string): boolean {
+  const t = normalizeDenialText(assistantText);
+  if (t.trim().length < 12) return false;
+  return (
+    /cannot run (code|scripts?|python|commands?)/.test(t) ||
+    /can'?t run (code|scripts?|python|commands?)/.test(t) ||
+    /do not (have|run) (a )?(shell|terminal|runtime)/.test(t) ||
+    /i can guide you/.test(t) ||
+    /no puedo (correr|ejecutar|runear) (c[oó]digo|scripts?|python)/.test(t) ||
+    /quick test runner/.test(t) ||
+    /scripts\/test_extract/.test(t)
+  );
+}
+
 /**
  * Detect the other common false negative: the model *claims* it searched and
  * found nothing (or has no specific information) WITHOUT actually calling any
@@ -187,6 +205,51 @@ export function toolNudgeMessage(userMessage: string): string {
   );
 }
 
+export function scriptRunNudgeMessage(): string {
+  return (
+    'You must not say you cannot run scripts. Call a tool now. ' +
+    'If they want remito fields from a chat PDF: read_attachment (read) and extract yourself. ' +
+    'If they asked to run/test ai_extractor.py: delegate coding with includeAttachments=true — ' +
+    'save the chat file (read_attachment action=save) then python3 scripts/extract_one.py <path>. ' +
+    'Do not invent a manual test runner for them to copy.'
+  );
+}
+
+/** User wants a prior specialist deliverable shown, not a new run. */
+export function looksLikeOutputRecall(userMessage: string): boolean {
+  const t = userMessage.trim();
+  if (t.length < 4) return false;
+  return (
+    /\b(show (it|me|that)|mostr(ame|á|arlo)|hud|dossier|json|output|extracto|el json)\b/i.test(
+      t,
+    ) || /\b(if you already have|si ya (lo )?ten[eé]s)\b/i.test(t)
+  );
+}
+
+/** False claim: dossier/WM has no JSON, so they must re-run the specialist. */
+export function looksLikeMissingSpecialistOutput(assistantText: string): boolean {
+  const t = normalizeDenialText(assistantText);
+  if (t.trim().length < 12) return false;
+  return (
+    /not stored anywhere/.test(t) ||
+    /don'?t have the (actual )?(json|output)/.test(t) ||
+    /do not have the (actual )?(json|output)/.test(t) ||
+    /no (tengo|est[aá]) (el )?(json|output|resultado)/.test(t) ||
+    /dossier only (records|recorded)/.test(t) ||
+    /only records that (the )?(extractor|job|agent) ran/.test(t) ||
+    (/(need to|have to|debo|tengo que) (run|ask|re-?run|ejecutar|correr)/.test(t) &&
+      /(extract|json|output|developer)/.test(t))
+  );
+}
+
+export function specialistOutputNudgeMessage(): string {
+  return (
+    'Do not claim the specialist output is missing. Call session_dossier now. ' +
+    'If entries[].data.output or an OUTPUT block exists, present_result(kind=markdown) immediately. ' +
+    'Do not re-delegate to reproduce a fresh/aging deliverable.'
+  );
+}
+
 /** User wants a fresh public-internet dig (not “what did Web find earlier?”). */
 export function userAsksForWebResearch(userMessage: string): boolean {
   const t = userMessage.trim().toLowerCase();
@@ -212,9 +275,156 @@ export function userAsksForWebResearch(userMessage: string): boolean {
 
 export function userAffirmsHandoff(userMessage: string): boolean {
   const t = userMessage.trim();
-  return /^(yes|yep|yeah|yup|ok|okay|sure|dale|s[ií]|go ahead|do it|please|por favor|delegalo|deleg[aá]|hand it off|send it)([\s,.!]|$)/i.test(
+  return /^(yes|yep|yeah|yup|ok|okay|sure|dale|s[ií]|sip|sep|go ahead|go for it|do it( again)?|please|por favor|delegalo|deleg[aá]|hand it off|send it|retry|reintent[aeá](lo)?|try again|int[eé]ntalo|mandalo|env[ií]alo|hacelo|exactamente|otra vez)([\s,.!]|$)/i.test(
     t,
   );
+}
+
+const SPECIALIST_NAME_RE =
+  /\b(developer|coding|coder|spec|docs?|documentation|architect(?:ure)?|discovery|stats)\b/;
+
+const SPECIALIST_ALIAS_TO_ID: ReadonlyArray<{ pattern: RegExp; agentId: string }> = [
+  { pattern: /\b(developer|coding|coder)\b/, agentId: 'coding' },
+  { pattern: /\bdocumentation\b|\bdocs?\b/, agentId: 'documentation' },
+  { pattern: /\barchitect(?:ure)?\b/, agentId: 'architecture' },
+  { pattern: /\bdiscovery\b/, agentId: 'discovery' },
+  { pattern: /\bstats\b/, agentId: 'stats' },
+  { pattern: /\bspec\b/, agentId: 'spec' },
+];
+
+/** Map "Developer" / "Spec" / etc. in prose to a delegate agentId. */
+export function inferSpecialistAgentId(text: string): string | undefined {
+  const t = text.toLowerCase();
+  for (const { pattern, agentId } of SPECIALIST_ALIAS_TO_ID) {
+    if (pattern.test(t)) return agentId;
+  }
+  return undefined;
+}
+
+function specialistNameIn(text: string): boolean {
+  return SPECIALIST_NAME_RE.test(text.toLowerCase());
+}
+
+/** Confirm-style offer: "Shall I send that to Spec?" — not a completed handoff. */
+export function looksLikeSpecialistHandoffOffer(assistantText: string): boolean {
+  const t = normalizeDenialText(assistantText);
+  if (t.trim().length < 12 || !specialistNameIn(t)) return false;
+  return (
+    /(shall i|should i|want me to|would you like|quer[eé]s que)/.test(t) ||
+    /(send that|hand .{0,16}(it|that) off|delega|lo (mando|env[ií]o|delego))/.test(t)
+  );
+}
+
+/**
+ * Spoken ACK that a specialist is already working — without a real `delegate`.
+ * Confirm questions ("Shall I send that to Spec?") are not ACKs.
+ */
+export function looksLikeFakeDelegateAck(assistantText: string): boolean {
+  const t = normalizeDenialText(assistantText);
+  if (t.trim().length < 10) return false;
+  if (looksLikeSpecialistHandoffOffer(t) && /\?/.test(t)) return false;
+  const claimed =
+    /(handed? (it|that|this)? ?(?:off|to)|sent (it|that|this)? ?(?:off|to)|delegat(?:ed|ing)|queued|already (?:sent|handed|delegat)|i('ll| will) ping|ping you when|(?:spec|developer|coding|docs?|documentation|architect(?:ure)?|discovery)'?s on|(?:spec|developer) is on|working on it)/.test(
+      t,
+    );
+  if (!claimed) return false;
+  return (
+    specialistNameIn(t) ||
+    /(delegat|handed? .{0,20}off|sent .{0,20}to (?:the )?(?:specialist|agent))/.test(t)
+  );
+}
+
+export type SpecialistHandoffHint = {
+  agentId?: string;
+  kind: 'offer' | 'claim';
+};
+
+/** Most recent assistant prose offered or faked a specialist handoff (not Web). */
+export function lastAssistantSpecialistHandoff(
+  messages: readonly ChatMessage[],
+): SpecialistHandoffHint | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'assistant') continue;
+    if (m.toolCalls && m.toolCalls.length > 0) continue;
+    const t = m.content.trim();
+    if (t.length < 12) continue;
+    const agentId = inferSpecialistAgentId(t);
+    if (looksLikeFakeDelegateAck(t)) {
+      return { kind: 'claim', ...(agentId !== undefined ? { agentId } : {}) };
+    }
+    if (looksLikeSpecialistHandoffOffer(t) && agentId) {
+      return { kind: 'offer', agentId };
+    }
+    return null;
+  }
+  return null;
+}
+
+export function specialistDelegateGoal(
+  messages: readonly ChatMessage[],
+  userMessage: string,
+): string {
+  const current = userMessage.trim();
+  if (
+    !userAffirmsHandoff(current) &&
+    !looksLikeOrchestratorNudge(current) &&
+    current.length >= 16
+  ) {
+    return current.slice(0, 400);
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'user') continue;
+    const t = m.content.trim();
+    if (t === current || userAffirmsHandoff(t) || looksLikeOrchestratorNudge(t)) continue;
+    if (t.length >= 8) return t.slice(0, 400);
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'assistant' || (m.toolCalls && m.toolCalls.length > 0)) continue;
+    const t = m.content.trim();
+    if (t.length >= 12) return t.slice(0, 400);
+  }
+  return current.slice(0, 400) || 'the task the user just confirmed';
+}
+
+export function specialistDelegateNudgeMessage(options: {
+  agentId?: string;
+  goal: string;
+}): string {
+  const goal = options.goal.trim().slice(0, 240) || 'the task the user just confirmed';
+  const agentClause =
+    options.agentId !== undefined
+      ? `Use agentId=${JSON.stringify(options.agentId)}, mode="async"`
+      : `Use the specialist you named or offered (coding, spec, documentation, architecture, discovery), mode="async"`;
+  return (
+    `You MUST call the tool delegate now. Do not claim a specialist is already working. ` +
+    `Offering a handoff or saying "I'll ping you" is not a handoff — only a successful ` +
+    `delegate with a jobId is. ${agentClause}, and a clear goal from the user's request ` +
+    `(goal≈${JSON.stringify(goal)}). After the tool returns a jobId, ACK briefly.`
+  );
+}
+
+/**
+ * Spoken line after async `delegate` — the core says this and ends the turn
+ * so the chat is not held open while the specialist runs.
+ */
+export function asyncDelegateFinishMessage(output: unknown): string | undefined {
+  if (output === null || typeof output !== 'object') return undefined;
+  const o = output as Record<string, unknown>;
+  if (o.mode !== 'async') return undefined;
+  const agentId = typeof o.agentId === 'string' ? o.agentId : undefined;
+  const label =
+    (agentId !== undefined ? AGENT_DISPLAY_NAMES[agentId] : undefined) ?? 'the specialist';
+  if (o.ok === true && typeof o.jobId === 'string' && o.jobId.length > 0) {
+    const working = /s$/i.test(label) ? `${label} is working` : `${label}'s working`;
+    return `On it — ${working}. I'll ping you when it's back.`;
+  }
+  if (o.ok === false) {
+    return `${label} is already busy. Wait it out, or ask me to cancel the running job.`;
+  }
+  return undefined;
 }
 
 /** Last assistant prose offered a Web handoff / claimed no browser. */

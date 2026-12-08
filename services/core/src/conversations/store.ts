@@ -12,6 +12,12 @@ import {
   type SavedConversationSummary,
   type SessionWorkingMemory,
 } from '@jarvis/contracts';
+import type { StoredAttachment } from '../chat/attachment-codec.js';
+import {
+  deleteConversationBlobs,
+  loadConversationBlobs,
+  writeConversationBlobs,
+} from './blobs.js';
 import {
   conversationKeyForProject,
   conversationsDir,
@@ -34,7 +40,11 @@ function toPersistable(messages: ChatMessage[]): SavedConversation['messages'] {
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     const content = m.content.trim();
     if (content === '') continue;
-    out.push({ role: m.role, content });
+    out.push({
+      role: m.role,
+      content,
+      ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+    });
   }
   return out.slice(-MAX_MESSAGES);
 }
@@ -80,6 +90,7 @@ export async function saveCurrentConversation(options: {
   workingMemory?: SessionWorkingMemory;
   resultPanels?: ResultPanel[];
   activeProposal?: ActiveProposalBinding;
+  attachments?: StoredAttachment[];
 }): Promise<SavedConversation> {
   const messages = toPersistable(options.messages);
   if (messages.length === 0) {
@@ -126,6 +137,20 @@ export async function saveCurrentConversation(options: {
     MAX_SAVED,
   );
   await writeConversationFile(projectKey, next);
+  const refs = messages.flatMap((m) => m.attachments ?? []);
+  if (refs.length > 0) {
+    const known = new Map((options.attachments ?? []).map((item) => [item.ref.id, item]));
+    const missing = refs.filter((ref) => !known.has(ref.id));
+    if (missing.length > 0) {
+      const loaded = await loadConversationBlobs(projectKey, record.id, missing);
+      for (const item of loaded) known.set(item.ref.id, item);
+    }
+    await writeConversationBlobs(
+      projectKey,
+      record.id,
+      refs.map((ref) => known.get(ref.id)).filter((item): item is StoredAttachment => item !== undefined),
+    );
+  }
   return record;
 }
 
@@ -164,5 +189,6 @@ export async function deleteConversation(
   const next = file.conversations.filter((c) => c.id !== id);
   if (next.length === file.conversations.length) return false;
   await writeConversationFile(projectKey, next);
+  await deleteConversationBlobs(projectKey, id);
   return true;
 }

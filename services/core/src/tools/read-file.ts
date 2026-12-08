@@ -1,7 +1,8 @@
-import { open } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import type { ToolDeclaration } from '@jarvis/contracts';
+import { PDF_MAX_BYTES, type ToolDeclaration } from '@jarvis/contracts';
 import { resolveContainedFile, toProjectRelative } from '@jarvis/project-sandbox';
+import { extractPdfText, isSparsePdfText } from '../chat/attachments.js';
 import type { RegisteredTool } from './types.js';
 
 const DEFAULT_MAX_BYTES = 256 * 1024;
@@ -23,7 +24,7 @@ export const ReadFileOutputSchema = z.object({
 export const readFileDeclaration: ToolDeclaration = {
   name: 'read_file',
   description:
-    'Read a UTF-8 text file inside the active project. Binary files are rejected. Output is capped.',
+    'Read a UTF-8 text file inside the active project. PDFs return extracted text (scans may be thin). Other binaries are rejected. Output is capped.',
   requiredLevel: 0,
   reversible: true,
   timeoutMs: 10_000,
@@ -52,6 +53,23 @@ export const readFileTool: RegisteredTool<typeof ReadFileInputSchema, typeof Rea
     outputSchema: ReadFileOutputSchema,
     async execute(input, ctx) {
       const abs = await resolveContainedFile(ctx.project.rootPath, input.path);
+      if (/\.pdf$/i.test(input.path)) {
+        const buf = await readFile(abs);
+        if (buf.length > PDF_MAX_BYTES) {
+          throw new Error(`attachment_too_large:${input.path}`);
+        }
+        const extracted = await extractPdfText(buf, input.path);
+        const note = isSparsePdfText(extracted)
+          ? '\n\n(Little extractable text — likely a scan. Use the chat attachment extract if the user attached this PDF.)'
+          : '';
+        return {
+          path: toProjectRelative(ctx.project.rootPath, abs),
+          content: `${extracted}${note}`,
+          encoding: 'utf8' as const,
+          truncated: false,
+          bytesRead: buf.length,
+        };
+      }
       const maxBytes = Math.min(input.maxBytes, HARD_MAX_BYTES);
       const handle = await open(abs, 'r');
       try {

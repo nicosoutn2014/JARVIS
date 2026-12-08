@@ -175,4 +175,95 @@ describe('delegate tool', () => {
     expect(result.status).toBe('error');
     expect(result.error).toMatch(/unknown_agent/);
   });
+
+  it('injects the chat attachment extract when the goal mentions the file', async () => {
+    const { project, sessionId, store } = await tempProject();
+    store.setJobs(createJobRuntime(store));
+    store.rememberAttachmentBrief('### remito.pdf\nACME 120 cajas');
+    const { result } = await invokeTool({
+      toolName: 'delegate',
+      input: {
+        agentId: 'developer',
+        goal: 'Parse this remito into the existing extractor types.',
+      },
+      project,
+      sessionId,
+      store,
+      permissions: createPermissionEngine(),
+      allowedTools: ['delegate'],
+      harness: {
+        provider: new MockProvider(),
+        resolveProfile: () => getProfile('mock'),
+      },
+    });
+    expect(result.status).toBe('ok');
+    const bodies =
+      store
+        .sessionWorkingMemory()
+        ?.jarvis.entries.map((e) => e.body)
+        .join('\n') ?? '';
+    expect(bodies).toMatch(/Attached files from this chat/);
+    expect(bodies).toContain('ACME 120 cajas');
+  });
+
+  it('skips the extract when includeAttachments is false', async () => {
+    const { project, sessionId, store } = await tempProject();
+    store.setJobs(createJobRuntime(store));
+    store.rememberAttachmentBrief('### remito.pdf\nACME 120 cajas');
+    const { result } = await invokeTool({
+      toolName: 'delegate',
+      input: {
+        agentId: 'developer',
+        goal: 'Ignore the attached remito.pdf and just list src.',
+        includeAttachments: false,
+      },
+      project,
+      sessionId,
+      store,
+      permissions: createPermissionEngine(),
+      allowedTools: ['delegate'],
+      harness: {
+        provider: new MockProvider(),
+        resolveProfile: () => getProfile('mock'),
+      },
+    });
+    expect(result.status).toBe('ok');
+    const bodies =
+      store
+        .sessionWorkingMemory()
+        ?.jarvis.entries.map((e) => e.body)
+        .join('\n') ?? '';
+    expect(bodies).not.toMatch(/Attached files from this chat/);
+  });
+
+  it('never injects attachments into a web handoff', async () => {
+    const { project, sessionId, store } = await tempProject();
+    store.setJobs(createJobRuntime(store));
+    store.rememberAttachmentBrief('### remito.pdf\nsecret-line-item');
+    const { result } = await invokeTool({
+      toolName: 'delegate',
+      input: {
+        agentId: 'web',
+        goal: 'Search public docs about remito pdf formats',
+        includeAttachments: true,
+      },
+      project,
+      sessionId,
+      store,
+      permissions: createPermissionEngine(),
+      allowedTools: ['delegate'],
+      harness: {
+        provider: new MockProvider(),
+        resolveProfile: () => getProfile('mock'),
+      },
+    });
+    expect(result.status).toBe('ok');
+    const bodies =
+      store
+        .sessionWorkingMemory()
+        ?.jarvis.entries.map((e) => e.body)
+        .join('\n') ?? '';
+    expect(bodies).not.toContain('secret-line-item');
+    expect(bodies).not.toMatch(/Attached files from this chat/);
+  });
 });

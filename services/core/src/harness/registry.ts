@@ -31,8 +31,8 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'jarvis',
     purpose:
       'User-facing companion + orchestrator: in-turn dig-ins with local tools; delegate fire-and-forget / write packages.',
-    // Default Go chat model; override with JARVIS_MODEL_PROFILE (e.g. opencode-kimi).
-    modelProfileId: 'opencode-grok',
+    // Default Go chat model; override with JARVIS_MODEL_PROFILE (e.g. opencode-grok).
+    modelProfileId: 'opencode-kimi',
     allowedTools: [
       'find_project',
       'select_project',
@@ -62,6 +62,7 @@ const DEFINITIONS: AgentDefinition[] = [
       'read_service_logs',
       ...BRAIN_TOOLS,
       ...CODE_READ_TOOLS,
+      'read_attachment',
     ],
     // Companion dig-ins (mongo / Sentry / code / brain) need headroom; chat
     // `runChat` uses this as maxToolRounds. Not unlimited — soft-stop + continue.
@@ -72,9 +73,10 @@ const DEFINITIONS: AgentDefinition[] = [
     id: 'coding',
     purpose: 'Implement and modify code inside the active project (Developer).',
     // Same Go chat model as Jarvis unless JARVIS_MODEL_PROFILE overrides.
-    modelProfileId: 'opencode-grok',
+    modelProfileId: 'opencode-kimi',
     allowedTools: [
       ...CODE_READ_TOOLS,
+      'read_attachment',
       'write_patch',
       'rename_path',
       'run_command',
@@ -83,8 +85,9 @@ const DEFINITIONS: AgentDefinition[] = [
       'memory_propose',
       ...DEV_TOOLS,
     ],
-    maxSteps: 10,
-    timeoutMs: 240_000,
+    // Implement = explore + patch + test + fix. 10 cut jobs mid-change.
+    maxSteps: 80,
+    timeoutMs: 600_000,
   }),
   AgentDefinitionSchema.parse({
     id: 'architecture',

@@ -166,4 +166,54 @@ describe('conversations store', () => {
     expect(listed[0]?.id).toBe(first.id);
     expect(listed[0]?.messageCount).toBe(4);
   });
+
+  it('writes gzip sidecars for pinned attachments', async () => {
+    const { gzipBytes } = await import('../chat/attachment-codec.js');
+    const { readConversationBlob } = await import('./blobs.js');
+    const { conversationKeyForProject } = await import('./paths.js');
+    const now = new Date().toISOString();
+    const project = ProjectSchema.parse({
+      id: '4f7d3a1e-9b2c-4e5f-8a6d-1c2b3a4d5e6f',
+      displayName: 'fixture',
+      rootPath: path.join(dataDir, 'proj'),
+      createdAt: now,
+      selectedAt: now,
+    });
+    const raw = Buffer.from('name,count\nalpha,2\n');
+    const gzip = gzipBytes(raw);
+    const ref = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      name: 'funnel.csv',
+      mime: 'text/csv',
+      kind: 'spreadsheet' as const,
+      bytes: raw.length,
+      storedBytes: gzip.length,
+      encoding: 'gzip' as const,
+    };
+    const saved = await saveCurrentConversation({
+      project,
+      title: 'With CSV',
+      messages: [
+        { role: 'user', content: 'look at this', attachments: [ref] },
+        { role: 'assistant', content: 'got it' },
+      ],
+      attachments: [{ ref, gzip }],
+    });
+    const loaded = await getConversation(project, saved.id);
+    expect(loaded?.messages[0]?.attachments?.[0]?.name).toBe('funnel.csv');
+    const blob = await readConversationBlob(
+      conversationKeyForProject(project),
+      saved.id,
+      ref,
+    );
+    expect(blob?.gzip.equals(gzip)).toBe(true);
+
+    await deleteConversation(project, saved.id);
+    const gone = await readConversationBlob(
+      conversationKeyForProject(project),
+      saved.id,
+      ref,
+    );
+    expect(gone).toBeUndefined();
+  });
 });

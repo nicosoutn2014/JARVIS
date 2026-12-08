@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type {
   ChatEvent,
+  ChatImagePart,
   ChatMessage,
   JarvisEvent,
   MemoryRecord,
@@ -16,8 +17,9 @@ import { listDossierEntries } from '../dossier/store.js';
 import { formatDossierIndexForPrompt } from '../dossier/index-text.js';
 import { resolveContainedFile } from '@jarvis/project-sandbox';
 import type { CoreStore } from '../store.js';
-import { getAgentDefinition } from '../harness/registry.js';
-import { loadAgentPrompt } from '../agents/load.js';
+import { AGENT_DISPLAY_NAMES, getAgentDefinition } from '../harness/registry.js';
+import { projectUsesSdd } from '../project/spec-folder.js';
+import { loadAgentPrompt, loadClicknchefDomainOrientation, shouldAttachClicknchefDomain } from '../agents/load.js';
 import { invokeTool, listToolDeclarations } from '../tools/registry.js';
 import type { ToolHarnessRuntime } from '../tools/types.js';
 import { isLobbyProject, lobbyProject, LOBBY_TOOLS } from '../project/lobby.js';
@@ -27,21 +29,38 @@ import {
   buildDigInEntry,
   formatJarvisLaneForPrompt,
 } from '../session-wm/memory.js';
+import { buildAttachmentContext } from './attachment-brief.js';
+import {
+  historyHasAttachmentExtract,
+  needsHeavyProjectContext,
+  trimHistoryForModel,
+} from './prompt-budget.js';
 import { extractLeakedToolCalls } from './leaked-tools.js';
 import {
   buildBrainToc,
   buildLobbyContext,
   buildProjectContext,
   looksLikeAccessDenial,
+  looksLikeScriptRunDenial,
+  looksLikeMissingSpecialistOutput,
+  looksLikeOutputRecall,
+  scriptRunNudgeMessage,
+  specialistOutputNudgeMessage,
   looksLikeMissingWebCapability,
   looksLikeNoInfoClaim,
   looksLikeTechnicalDump,
   looksLikeColdOpsDump,
   looksLikeVagueAnswer,
+  asyncDelegateFinishMessage,
+  inferSpecialistAgentId,
   lastAssistantOfferedWebHandoff,
+  lastAssistantSpecialistHandoff,
+  looksLikeFakeDelegateAck,
   shouldNudgeProjectTools,
   conversationalNudgeMessage,
   emptyAfterToolsNudgeMessage,
+  specialistDelegateGoal,
+  specialistDelegateNudgeMessage,
   substanceNudgeMessage,
   toolNudgeMessage,
   userAffirmsHandoff,
@@ -112,6 +131,8 @@ export interface RunChatOptions {
   provider: ModelProvider;
   profile: ModelProfile;
   userMessage: string;
+  /** Current-turn screenshots for vision-capable profiles only. */
+  images?: ChatImagePart[];
   history?: ChatMessage[];
   signal: AbortSignal;
   maxToolRounds?: number;
@@ -221,6 +242,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
   );
   const prompt = loadAgentPrompt(agentId);
   let didAccessNudge = false;
+  let didSpecialistNudge = false;
   let didSubstanceNudge = false;
   let didConversationalNudge = false;
   let didEmptyAfterToolsNudge = false;
@@ -235,6 +257,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
   })();
   const foldState = createFoldState();
   const dedup = createToolDedup(dedupableToolNames(listToolDeclarations()));
+  const heavyContext = needsHeavyProjectContext(options.userMessage);
   let compactedRounds = 0;
   let messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
@@ -246,16 +269,36 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
             project.displayName,
             project.rootPath,
             brainCtx,
-            buildPlaybookContext(options.store.playbook),
-            options.store.stats?.catalogText,
+            heavyContext ? buildPlaybookContext(options.store.playbook) : undefined,
+            heavyContext ? options.store.stats?.catalogText : undefined,
           ),
     },
   ];
 
-  const initialToc = brainTocMessage(options.store, project);
+  if (!isLobbyProject(project) && !(await projectUsesSdd(project.rootPath))) {
+    messages.push({
+      role: 'system',
+      content:
+        'This workspace is not an SDD project (no specs/features layout). ' +
+        'Do not delegate to spec to create FEAT/FIX/TEST folders. ' +
+        'Companion answers and coding/docs are fine; Spec is for SDD workspaces only.',
+    });
+  }
+
+  if (
+    heavyContext &&
+    !isLobbyProject(project) &&
+    (agentId === 'jarvis' || agentId === 'stats') &&
+    (await shouldAttachClicknchefDomain(project))
+  ) {
+    const domain = loadClicknchefDomainOrientation();
+    if (domain) messages.push({ role: 'system', content: domain });
+  }
+
+  const initialToc = heavyContext ? brainTocMessage(options.store, project) : undefined;
   if (initialToc) messages.push({ role: 'system', content: initialToc });
 
-  if (options.store.memory && !isLobbyProject(project)) {
+  if (heavyContext && options.store.memory && !isLobbyProject(project)) {
     try {
       const memories = await mergeMemoriesWithRecentEpisodic(
         options.store,
@@ -271,7 +314,7 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     }
   }
 
-  if (!isLobbyProject(project)) {
+  if (heavyContext && !isLobbyProject(project)) {
     try {
       const dossierEntries = await listDossierEntries(project.rootPath, {});
       const dossierBlock = formatDossierIndexForPrompt(dossierEntries);
@@ -288,11 +331,32 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
     messages.push({ role: 'system', content: sessionWmBlock });
   }
 
+  const priorHistory = options.history ?? [];
+  const attachmentBrief = options.store.attachmentBrief();
+  const attachmentBlock = buildAttachmentContext(
+    options.store.listAttachments(),
+    attachmentBrief,
+    {
+      omitExtract: historyHasAttachmentExtract(priorHistory, attachmentBrief),
+    },
+  );
+  if (attachmentBlock) {
+    messages.push({ role: 'system', content: attachmentBlock });
+  }
+
   if (options.ephemeralSystem && options.ephemeralSystem.trim() !== '') {
     messages.push({ role: 'system', content: options.ephemeralSystem.trim() });
   }
 
-  messages.push(...(options.history ?? []), { role: 'user', content: options.userMessage });
+  const turnImages = options.images ?? [];
+  messages.push(
+    ...trimHistoryForModel(priorHistory),
+    {
+      role: 'user',
+      content: options.userMessage,
+      ...(turnImages.length > 0 ? { images: turnImages } : {}),
+    },
+  );
 
   yield { type: 'status', message: 'Contacting local model…' };
   const chatStarted = Date.now();
@@ -327,6 +391,22 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
           options.store.stats?.catalogText,
         ),
       });
+      if (!(await projectUsesSdd(project.rootPath))) {
+        messages.push({
+          role: 'system',
+          content:
+            'This workspace is not an SDD project (no specs/features layout). ' +
+            'Do not delegate to spec to create FEAT/FIX/TEST folders. ' +
+            'Companion answers and coding/docs are fine; Spec is for SDD workspaces only.',
+        });
+      }
+      if (
+        (agentId === 'jarvis' || agentId === 'stats') &&
+        (await shouldAttachClicknchefDomain(project))
+      ) {
+        const domain = loadClicknchefDomainOrientation();
+        if (domain) messages.push({ role: 'system', content: domain });
+      }
       const mountToc = brainTocMessage(options.store, project);
       if (mountToc) messages.push({ role: 'system', content: mountToc });
       yield { type: 'status', message: `Project mounted: ${project.displayName}` };
@@ -416,16 +496,143 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         continue;
       }
 
+      // Spec / Developer / Docs: model often ACKs ("Spec's on it") or asks
+      // again after "dale" without calling delegate. Same-turn nudge so the
+      // fake ACK never becomes the user-visible reply.
+      const specialistHint = lastAssistantSpecialistHandoff(messages);
+      const specialistHandoffPending =
+        userAffirmsHandoff(options.userMessage) && specialistHint !== null;
+      const fakeAckNow = looksLikeFakeDelegateAck(assistantText);
+      const canSpecialistNudge =
+        !didSpecialistNudge &&
+        !isLobbyProject(project) &&
+        allowedTools.includes('delegate') &&
+        (specialistHandoffPending || fakeAckNow) &&
+        round + 1 < maxRounds;
+      if (canSpecialistNudge) {
+        didSpecialistNudge = true;
+        const agentId =
+          inferSpecialistAgentId(assistantText) ?? specialistHint?.agentId;
+        const goal = specialistDelegateGoal(messages, options.userMessage);
+        messages.push({ role: 'assistant', content: assistantText });
+        messages.push({
+          role: 'user',
+          content: specialistDelegateNudgeMessage({
+            goal,
+            ...(agentId !== undefined ? { agentId } : {}),
+          }),
+        });
+        const label =
+          (agentId !== undefined ? AGENT_DISPLAY_NAMES[agentId] : undefined) ??
+          'specialist';
+        yield { type: 'status', message: `Handing off to ${label}…` };
+        continue;
+      }
+
+      // After a spoken fake ACK / skipped tool, start the job ourselves.
+      if (
+        didSpecialistNudge &&
+        options.store.jobs &&
+        allowedTools.includes('delegate') &&
+        !isLobbyProject(project) &&
+        (looksLikeFakeDelegateAck(assistantText) ||
+          userAffirmsHandoff(options.userMessage)) &&
+        round + 1 < maxRounds
+      ) {
+        const agentId =
+          inferSpecialistAgentId(assistantText) ??
+          lastAssistantSpecialistHandoff(messages)?.agentId;
+        if (agentId) {
+          const goal = specialistDelegateGoal(messages, options.userMessage);
+          const callId = randomUUID();
+          const args = { agentId, goal, mode: 'async' as const };
+          yield {
+            type: 'status',
+            message: `Handing off to ${AGENT_DISPLAY_NAMES[agentId] ?? agentId}…`,
+          };
+          messages.push({
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: callId, name: 'delegate', arguments: args }],
+          });
+          const invoked = await invokeTool({
+            toolName: 'delegate',
+            input: args,
+            project,
+            sessionId: options.sessionId,
+            store: options.store,
+            allowedTools,
+            ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
+            ...(harness !== undefined ? { harness } : {}),
+          });
+          for (const ev of invoked.events) {
+            if (isStreamableJarvisEvent(ev)) yield ev;
+          }
+          const resultPayload =
+            invoked.result.status === 'ok'
+              ? JSON.stringify(invoked.result.output)
+              : JSON.stringify({
+                  status: invoked.result.status,
+                  error: invoked.result.error,
+                });
+          usedToolsThisTurn = true;
+          messages.push({
+            role: 'tool',
+            content: truncate(resultPayload, profile.maxContextChars),
+            toolCallId: callId,
+            name: 'delegate',
+          });
+          const injectedAck =
+            invoked.result.status === 'ok'
+              ? asyncDelegateFinishMessage(invoked.result.output)
+              : undefined;
+          if (injectedAck) {
+            yield { type: 'text.delta', text: injectedAck };
+            options.store.appendAudit({
+              sessionId: options.sessionId,
+              actor: 'jarvis',
+              category: 'model',
+              summary: 'Chat finished (async_delegate)',
+              data: {
+                profileId: profile.id,
+                promptVersion: `${prompt.id}@${String(prompt.version)}`,
+                round: round + 1,
+                roundMs: Date.now() - roundStarted,
+                totalMs: Date.now() - chatStarted,
+                think: profile.think,
+                contextChars: estimateChars(messages),
+                compactedRounds,
+              },
+            });
+            recordJarvisDigIn(options.store, options.userMessage, messages);
+            yield { type: 'done', finishReason: 'stop' };
+            return;
+          }
+          continue;
+        }
+      }
+
       const canNudge =
         round === 0 &&
         !isLobbyProject(project) &&
-        shouldNudgeProjectTools(options.userMessage) &&
-        (looksLikeAccessDenial(assistantText) || looksLikeNoInfoClaim(assistantText)) &&
+        (shouldNudgeProjectTools(options.userMessage) ||
+          looksLikeOutputRecall(options.userMessage)) &&
+        (looksLikeAccessDenial(assistantText) ||
+          looksLikeNoInfoClaim(assistantText) ||
+          looksLikeScriptRunDenial(assistantText) ||
+          looksLikeMissingSpecialistOutput(assistantText)) &&
         round + 1 < maxRounds;
       if (canNudge) {
         didAccessNudge = true;
         messages.push({ role: 'assistant', content: assistantText });
-        messages.push({ role: 'user', content: toolNudgeMessage(options.userMessage) });
+        messages.push({
+          role: 'user',
+          content: looksLikeMissingSpecialistOutput(assistantText)
+            ? specialistOutputNudgeMessage()
+            : looksLikeScriptRunDenial(assistantText)
+              ? scriptRunNudgeMessage()
+              : toolNudgeMessage(options.userMessage),
+        });
         yield { type: 'status', message: 'Retrying with tools…' };
         continue;
       }
@@ -599,6 +806,8 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
       return;
     }
 
+    let asyncDelegateAck: string | undefined;
+
     // Tool round: keep discovery silent — do not stream "let me check…" preambles.
     messages.push({
       role: 'assistant',
@@ -678,6 +887,10 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         const spoken = extractOpsBriefSpoken(invoked.result.output);
         if (spoken) lastOpsBriefSpoken = spoken;
       }
+      if (call.name === 'delegate' && invoked.result.status === 'ok') {
+        const ack = asyncDelegateFinishMessage(invoked.result.output);
+        if (ack) asyncDelegateAck = ack;
+      }
       const capped = truncate(resultPayload, perResultCap(profile));
       dedup.remember(call.name, call.arguments, capped, round + 1);
       messages.push({
@@ -686,6 +899,30 @@ export async function* runChat(options: RunChatOptions): AsyncIterable<StreamCha
         toolCallId: call.id,
         name: call.name,
       });
+    }
+
+    // Async handoff: ACK and close so the composer unlocks while the job runs.
+    if (asyncDelegateAck) {
+      yield { type: 'text.delta', text: asyncDelegateAck };
+      options.store.appendAudit({
+        sessionId: options.sessionId,
+        actor: 'jarvis',
+        category: 'model',
+        summary: 'Chat finished (async_delegate)',
+        data: {
+          profileId: profile.id,
+          promptVersion: `${prompt.id}@${String(prompt.version)}`,
+          round: round + 1,
+          roundMs: Date.now() - roundStarted,
+          totalMs: Date.now() - chatStarted,
+          think: profile.think,
+          contextChars: estimateChars(messages),
+          compactedRounds,
+        },
+      });
+      recordJarvisDigIn(options.store, options.userMessage, messages);
+      yield { type: 'done', finishReason: 'stop' };
+      return;
     }
 
     // Fold older rounds once the transcript outgrows the window. Whole rounds

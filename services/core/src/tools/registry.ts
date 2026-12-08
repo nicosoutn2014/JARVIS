@@ -7,6 +7,7 @@ import { evaluateTool, type PermissionEngine } from '@jarvis/permissions';
 import type { CoreStore } from '../store.js';
 import { listFilesTool } from './list-files.js';
 import { readFileTool } from './read-file.js';
+import { readAttachmentTool } from './read-attachment.js';
 import { searchTextTool } from './search-text.js';
 import { writePatchTool, previewWritePatch } from './write-patch.js';
 import { renamePathTool, previewRenamePath } from './rename-path.js';
@@ -63,6 +64,7 @@ export const toolRegistry: ReadonlyMap<string, AnyRegisteredTool> = new Map(
   [
     listFilesTool,
     readFileTool,
+    readAttachmentTool,
     searchTextTool,
     writePatchTool,
     renamePathTool,

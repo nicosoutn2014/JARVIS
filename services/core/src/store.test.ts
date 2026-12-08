@@ -84,6 +84,17 @@ describe('working memory', () => {
     expect(store.sessionWorkingMemory()).toBeUndefined();
   });
 
+  it('keeps an attachment extract until chat or project reset', () => {
+    const store = createCoreStore();
+    store.rememberAttachmentBrief('### remito.pdf\nACME');
+    expect(store.attachmentBrief()).toContain('ACME');
+    store.clearChatHistory();
+    expect(store.attachmentBrief()).toBeUndefined();
+    store.rememberAttachmentBrief('### shot.png\nstamp');
+    store.setProject(project(idA, 'a'), session(idA, idA));
+    expect(store.attachmentBrief()).toBeUndefined();
+  });
+
   it('clears on clearProject and on demand', () => {
     const store = createCoreStore();
     store.appendChatTurn('q', 'a');

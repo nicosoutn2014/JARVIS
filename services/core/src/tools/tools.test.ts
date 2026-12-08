@@ -98,6 +98,23 @@ describe('read_file', () => {
     expect(out.truncated).toBe(false);
   });
 
+  it('extracts text from a project PDF instead of rejecting it as binary', async () => {
+    const { root, project, sessionId } = await fixture();
+    await writeFile(path.join(root, 'src', 'note.pdf'), helloPdf());
+    const store = createCoreStore();
+    const { result } = await invokeTool({
+      toolName: 'read_file',
+      input: { path: 'src/note.pdf' },
+      project,
+      sessionId,
+      store,
+    });
+    expect(result.status).toBe('ok');
+    const out = result.output as { content: string };
+    expect(out.content).not.toMatch(/binary_file/);
+    expect(out.content.length).toBeGreaterThan(0);
+  });
+
   it('rejects binary files', async () => {
     const { project, sessionId } = await fixture();
     const store = createCoreStore();
@@ -267,3 +284,26 @@ describe('search_text', () => {
     expect((miss.result.output as { matches: unknown[] }).matches.length).toBe(0);
   });
 });
+
+function helloPdf(): Buffer {
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    '4 0 obj\n<< /Length 51 >>\nstream\nBT /F1 12 Tf 20 100 Td (HelloPDF) Tj ET\nendstream\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const obj of objects) {
+    offsets.push(body.length);
+    body += obj;
+  }
+  const xrefStart = body.length;
+  let xref = `xref\n0 6\n0000000000 65535 f \n`;
+  for (let i = 1; i <= 5; i++) {
+    xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  body += `${xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${String(xrefStart)}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}

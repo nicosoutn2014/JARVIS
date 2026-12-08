@@ -74,6 +74,10 @@ describe('getProfile', () => {
     expect(getProfile('opencode-deepseek-free').baseUrl).toMatch(/\/zen\/v1$/);
     expect(getProfile('opencode-kimi').baseUrl).toMatch(/\/zen\/go\/v1$/);
     expect(getProfile('opencode-grok').model).toBe('grok-4.5');
+    expect(getProfile('opencode-grok').supportsVision).toBe(true);
+    expect(getProfile('opencode-kimi').supportsVision).toBe(false);
+    expect(getProfile('opencode-kimi-vision').model).toBe('kimi-k2.5');
+    expect(getProfile('opencode-kimi-vision').supportsVision).toBe(true);
     expect(getProfile('opencode-grok').baseUrl).toMatch(/\/zen\/go\/v1$/);
     expect(getProfile('jarvis-fast').provider).toBe('ollama');
   });
@@ -157,6 +161,24 @@ describe('toOpenAiMessages empty assistant guard', () => {
       { roundTripReasoning: true },
     );
     expect(empty[0]).toMatchObject({ reasoning_content: '' });
+  });
+
+  it('maps user images to OpenAI image_url parts', async () => {
+    const { toOpenAiMessages } = await import('./opencode.js');
+    const mapped = toOpenAiMessages([
+      {
+        role: 'user',
+        content: 'what is this?',
+        images: [{ mime: 'image/png', data: 'AAA', name: 'shot.png' }],
+      },
+    ]);
+    expect(mapped[0]).toMatchObject({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'what is this?' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+      ],
+    });
   });
 });
 
