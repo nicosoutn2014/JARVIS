@@ -79,6 +79,8 @@ describe('classifyCommand', () => {
   // confirmation" would let an innocuous-looking prompt escape the sandbox.
   it('never puts arbitrary code execution at level 1', () => {
     expect(classifyCommand(['node', 'script.js']).tier).toBe(2);
+    expect(classifyCommand(['python3', 'scripts/extract_one.py', 'data/x.pdf']).tier).toBe(2);
+    expect(classifyCommand(['python', '-c', 'print(1)']).tier).toBe(4);
     expect(classifyCommand(['pnpm', 'run', 'anything']).tier).toBe(2);
     expect(classifyCommand(['npm', 'run', 'postinstall']).tier).toBe(2);
     expect(classifyCommand(['pnpm', 'exec', 'whatever']).tier).toBe(2);

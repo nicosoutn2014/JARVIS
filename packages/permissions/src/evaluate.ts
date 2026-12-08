@@ -112,6 +112,15 @@ export function classifyCommand(argv: string[]): {
   if (bin === 'node' && args.some((a) => !a.startsWith('-'))) {
     return { tier: 2, scope };
   }
+  if (
+    (bin === 'python' || bin === 'python3') &&
+    args.some((a) => a === '-c' || a === '-e' || a === '--eval')
+  ) {
+    return { tier: 4, reason: 'python -c / -e is denied', scope };
+  }
+  if ((bin === 'python' || bin === 'python3') && args.some((a) => !a.startsWith('-'))) {
+    return { tier: 2, scope };
+  }
   if (bin === 'git') {
     if (args[0] === 'add' || args[0] === 'commit' || args[0] === 'stash') {
       return { tier: 2, scope };

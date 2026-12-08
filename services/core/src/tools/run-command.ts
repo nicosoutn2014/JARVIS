@@ -74,7 +74,7 @@ export async function previewRunCommand(rootPath: string, argv: string[]): Promi
     }
   };
 
-  if (bin.endsWith('node')) {
+  if (bin.endsWith('node') || bin === 'python' || bin === 'python3' || bin.endsWith('python3')) {
     const scriptArg = args.find((a) => !a.startsWith('-'));
     if (scriptArg !== undefined) {
       const body = await readInside(scriptArg);
