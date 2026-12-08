@@ -6,9 +6,15 @@ import type {
   Project,
   TaskPlan,
 } from '@jarvis/contracts';
-import type { ModelProvider } from '@jarvis/model-gateway';
+import { getProfile, type ModelProvider } from '@jarvis/model-gateway';
 import type { PermissionEngine } from '@jarvis/permissions';
-import { isWriterAgent, loadAgentPrompt, loadSpecialistContract } from '../agents/load.js';
+import {
+  isWriterAgent,
+  loadAgentPrompt,
+  loadClicknchefDomainOrientation,
+  loadSpecialistContract,
+  shouldAttachClicknchefDomain,
+} from '../agents/load.js';
 import {
   compactMessages,
   createFoldState,
@@ -89,7 +95,9 @@ export async function* runAgentExecutor(
       ? `Context (follow exactly — includes reserved paths):\n${options.plan.assumptions.join('\n\n')}`
       : '',
     options.agent.id === 'spec'
-      ? 'Spec layout: write under specs/features/{TYPE}-{XXX}-slug/ (01–04 from _template) and update specs/features/README.md.'
+      ? options.plan.assumptions.some((a) => /Reserved spec folder/i.test(a))
+        ? 'Spec layout: write under specs/features/{TYPE}-{XXX}-slug/ (01–04 from _template) and update specs/features/README.md.'
+        : 'This workspace is not SDD. Do not create specs/features/{TYPE}-… folders.'
       : '',
     `Success criteria:\n${options.plan.successCriteria.map((c) => `- ${c}`).join('\n')}`,
     `Plan steps:\n${options.plan.steps.map((s) => `- [${s.id}] ${s.title}`).join('\n')}`,
@@ -112,6 +120,12 @@ export async function* runAgentExecutor(
     options.store.sessionWorkingMemory(),
     options.agent.id,
   );
+  const domain =
+    (options.agent.id === 'stats' || options.agent.id === 'jarvis') &&
+    (await shouldAttachClicknchefDomain(options.project))
+      ? loadClicknchefDomainOrientation()
+      : undefined;
+
   let messages: ChatMessage[] = [
     { role: 'system', content: prompt.body },
     { role: 'system', content: `${contract.body}\n\n${writerHint}` },
@@ -125,6 +139,7 @@ export async function* runAgentExecutor(
         options.store.stats?.catalogText,
       ),
     },
+    ...(domain !== undefined ? [{ role: 'system' as const, content: domain }] : []),
     ...(sessionLane !== '' ? [{ role: 'system' as const, content: sessionLane }] : []),
     { role: 'user', content: brief },
   ];
@@ -282,6 +297,10 @@ export async function* runAgentExecutor(
         store: options.store,
         allowedTools: [...allowed],
         agentId: options.agent.id,
+        harness: {
+          provider: options.provider,
+          resolveProfile: (id) => getProfile(id),
+        },
         ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
         onEvent: (ev) => {
           if (isStreamable(ev)) {

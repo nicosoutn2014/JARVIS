@@ -10,6 +10,7 @@ import {
   type PlaybookDigest,
   type PlaybookSummary,
 } from './playbook.js';
+import { pinJarvisProjectConfig, specsFeaturesDirExists } from './project-config.js';
 
 export interface FinalizeProjectMountResult {
   brain: AutoMountState;
@@ -54,6 +55,12 @@ export async function finalizeProjectMount(
 
   store.setPlaybook(playbook);
 
+  try {
+    await pinObservedProjectFacts(project.rootPath, brain, store);
+  } catch {
+    // Pinning must never block mount.
+  }
+
   // Stats collectors: open project DB + run first collect + 2h schedule.
   if (store.stats) {
     void store.stats.ensureProject(project).catch(() => undefined);
@@ -79,6 +86,31 @@ export async function finalizeProjectMount(
     summary: playbookSummary(playbook),
     readyCue,
   };
+}
+
+async function pinObservedProjectFacts(
+  projectRoot: string,
+  brain: AutoMountState,
+  store: CoreStore,
+): Promise<void> {
+  const pin: { brainPath?: string; sdd?: true } = {};
+  if (brain.status === 'indexing' || brain.status === 'ready') {
+    pin.brainPath = brain.brainPath;
+  }
+  if (await specsFeaturesDirExists(projectRoot)) {
+    pin.sdd = true;
+  }
+  if (pin.brainPath === undefined && pin.sdd === undefined) return;
+
+  const result = await pinJarvisProjectConfig(projectRoot, pin);
+  if (!result.wrote) return;
+  store.appendAudit({
+    ...(store.session ? { sessionId: store.session.id } : {}),
+    actor: 'system',
+    category: 'project',
+    summary: `Pinned .jarvis/project.json (${result.added.join(', ')})`,
+    data: { added: result.added },
+  });
 }
 
 async function speakReadyCue(tts: TtsRuntime, text: string): Promise<void> {

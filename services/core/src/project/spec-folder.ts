@@ -5,6 +5,7 @@
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { canonicalizeRoot, resolveCreatableContainedPath } from '@jarvis/project-sandbox';
+import { readJarvisProjectConfig, specsFeaturesDirExists } from './project-config.js';
 
 async function ensureDir(abs: string): Promise<boolean> {
   try {
@@ -56,9 +57,23 @@ export function inferSpecType(text: string): SpecType {
   return 'FEAT';
 }
 
+const NUDGE_NOISE_RE =
+  /you must call the tool delegate[\s\S]{0,500}|offering a handoff or saying[\s\S]{0,240}|do not claim a specialist is already working[\s\S]{0,240}/gi;
+
+/** True when text is an orchestrator nudge, not a user goal. */
+export function looksLikeOrchestratorNudge(text: string): boolean {
+  const t = text.toLowerCase();
+  return (
+    t.includes('you must call the tool delegate') ||
+    t.includes('do not claim a specialist is already working') ||
+    (t.includes('offering a handoff') && t.includes('jobid'))
+  );
+}
+
 /** Turn a free-text goal into a short filesystem slug. */
 export function slugifySpecGoal(text: string): string {
   const cleaned = text
+    .replace(NUDGE_NOISE_RE, ' ')
     .replace(ID_RE, ' ')
     .replace(FOLDER_IN_TEXT_RE, ' ')
     .replace(/\b(FEAT|FIX|HFX|REF|CHORE|DOCS|TEST)\b/gi, ' ')
@@ -68,7 +83,46 @@ export function slugifySpecGoal(text: string): string {
     .replace(/^-+|-+$/g, '')
     .replace(/-{2,}/g, '-');
   const slug = cleaned.slice(0, 48).replace(/-+$/g, '');
+  if (slug.startsWith('you-must-call') || slug.startsWith('must-call-the-tool')) {
+    return 'change';
+  }
   return slug.length >= 2 ? slug : 'change';
+}
+
+/** SDD layout is opt-in: explicit `.jarvis/project.json` `sdd`, else `specs/features/` exists. */
+export async function projectUsesSdd(rootPath: string): Promise<boolean> {
+  const cfg = await readJarvisProjectConfig(rootPath);
+  if (cfg.sdd === true) return true;
+  if (cfg.sdd === false) return false;
+  return specsFeaturesDirExists(rootPath);
+}
+
+export const NON_SDD_SPEC_BRIEF =
+  'This workspace is not an SDD project (no specs/features layout). ' +
+  'Do not create specs/features/{FEAT,FIX,TEST,…} folders. ' +
+  'If the user asked for a written spec, write a short note only where they asked, ' +
+  'or report that this repo does not use SDD.';
+
+async function findFolderForTypeAndSlug(
+  featuresAbs: string,
+  type: SpecType,
+  slug: string,
+): Promise<{ name: string; number: number } | undefined> {
+  if (slug.length < 4 || slug === 'change') return undefined;
+  const names = await readdir(featuresAbs).catch(() => [] as string[]);
+  let best: { name: string; number: number } | undefined;
+  const want = slug.toLowerCase();
+  for (const name of names) {
+    const m = name.match(DIR_NAME_RE);
+    if (!m?.[1] || !m[2]) continue;
+    if (normalizeType(m[1]) !== type) continue;
+    const rest = name.slice(name.indexOf('-', m[1].length + 1) + 1).toLowerCase();
+    if (rest !== want) continue;
+    const number = Number.parseInt(m[2], 10);
+    if (!Number.isFinite(number)) continue;
+    if (!best || number > best.number) best = { name, number };
+  }
+  return best;
 }
 
 export function padSpecNumber(n: number): string {
@@ -94,11 +148,14 @@ export async function nextSpecNumber(featuresDir: string, type: SpecType): Promi
 }
 
 function buildBrief(reserved: Omit<ReservedSpecFolder, 'brief'>): string {
+  const resume = reserved.created
+    ? '- Create/fill 01–04 (or 00–04 if this project uses 00-Context) from specs/features/_template/ (and update specs/features/README.md).'
+    : '- Resume this existing folder (retry / continue). Do not create a new FEAT/FIX id. Fill or finish 01–04 here.';
   return [
     `Reserved spec folder (write only here; do not mkdir or run shell mkdir):`,
     `- id: ${reserved.id}`,
     `- folder: ${reserved.folderRel}/`,
-    `- Create/fill 01–04 (or 00–04 if this project uses 00-Context) from specs/features/_template/ (and update specs/features/README.md).`,
+    resume,
     `- In 00-Context.md or 01-Context.md, include the metadata line exactly: Author: JARVIS`,
     `- Prefer write_patch create=true under that folder. Do not invent a different FEAT id.`,
   ].join('\n');
@@ -106,14 +163,17 @@ function buildBrief(reserved: Omit<ReservedSpecFolder, 'brief'>): string {
 
 /**
  * Ensure a feature-spec folder exists under specs/features/.
- * Reuses an id/path already named in the goal/context when present.
+ * No-op (undefined) when the project is not SDD. Reuses an id/path or the
+ * same type+slug so a failed job retry continues instead of minting FEAT-00N+1.
  */
 export async function reserveSpecFeatureFolder(options: {
   rootPath: string;
   goal: string;
   context?: string;
-}): Promise<ReservedSpecFolder> {
+}): Promise<ReservedSpecFolder | undefined> {
   const root = await canonicalizeRoot(options.rootPath);
+  if (!(await projectUsesSdd(root))) return undefined;
+
   const blob = `${options.goal}\n${options.context ?? ''}`;
 
   const featuresRel = path.join('specs', 'features');
@@ -169,8 +229,21 @@ export async function reserveSpecFeatureFolder(options: {
       return { ...base, brief: buildBrief(base) };
     }
   } else {
-    number = await nextSpecNumber(featuresAbs, type);
     slug = slugifySpecGoal(blob);
+    const existingBySlug = await findFolderForTypeAndSlug(featuresAbs, type, slug);
+    if (existingBySlug) {
+      const folderRel = path.join(featuresRel, existingBySlug.name).replace(/\\/g, '/');
+      const base = {
+        id: `${type}-${padSpecNumber(existingBySlug.number)}`,
+        type,
+        number: existingBySlug.number,
+        slug,
+        folderRel,
+        created: false,
+      };
+      return { ...base, brief: buildBrief(base) };
+    }
+    number = await nextSpecNumber(featuresAbs, type);
   }
 
   const id = `${type}-${padSpecNumber(number)}`;

@@ -2,7 +2,12 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { clearAgentPromptCache, loadAgentPrompt } from './load.js';
+import {
+  clearAgentPromptCache,
+  loadAgentPrompt,
+  loadClicknchefDomainOrientation,
+  shouldAttachClicknchefDomain,
+} from './load.js';
 
 const previous = process.env['JARVIS_AGENTS_DIR'];
 
@@ -27,21 +32,45 @@ describe('loadAgentPrompt', () => {
     // The untrusted-data rule is a security property of this prompt.
     expect(prompt.body).toMatch(/untrusted DATA/);
     expect(prompt.body).toMatch(/CANNOT approve permissions/);
-    // Thin project orientation is appended when present.
     expect(prompt.body).toMatch(/CloudWatch/);
     expect(prompt.body).toMatch(/mongo_schema/);
-    expect(prompt.body).toMatch(/UTC instants/);
-    expect(prompt.body).toMatch(/all entities/i);
-    expect(prompt.body).toMatch(/createdAt/);
+    expect(prompt.body).toMatch(/data\.output/);
+    // Domain pack is project-scoped — not baked into every prompt.
+    expect(prompt.body).not.toMatch(/UTC instants/);
   });
 
-  it('appends ClickNChef orientation to stats as well', () => {
+  it('keeps ClickNChef orientation off the generic stats prompt', () => {
     const prompt = loadAgentPrompt('stats');
     expect(prompt.id).toBe('stats');
-    expect(prompt.body).toMatch(/UTC instants/);
-    expect(prompt.body).toMatch(/all entities/i);
-    expect(prompt.body).toMatch(/createdAt/);
-    expect(prompt.body).toMatch(/dateTime/);
+    expect(prompt.body).not.toMatch(/UTC instants/);
+    expect(prompt.body).toMatch(/CloudWatch/);
+  });
+
+  it('loads the ClickNChef pack and attaches it only to matching projects', async () => {
+    expect(loadClicknchefDomainOrientation()).toMatch(/UTC instants/);
+    expect(
+      await shouldAttachClicknchefDomain({
+        displayName: 'other-app',
+        rootPath: '/tmp/other-app',
+      }),
+    ).toBe(false);
+    expect(
+      await shouldAttachClicknchefDomain({
+        displayName: 'clicknchef-workspace',
+        rootPath: '/tmp/anything',
+      }),
+    ).toBe(true);
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-domain-'));
+    await mkdir(path.join(dir, '.jarvis'), { recursive: true });
+    await writeFile(
+      path.join(dir, '.jarvis', 'project.json'),
+      '{"domain":"clicknchef"}\n',
+      'utf8',
+    );
+    expect(
+      await shouldAttachClicknchefDomain({ displayName: 'workspace', rootPath: dir }),
+    ).toBe(true);
   });
 
   it('parses frontmatter and body', async () => {

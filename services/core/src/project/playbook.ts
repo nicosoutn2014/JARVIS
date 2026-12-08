@@ -7,6 +7,9 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { projectMemoryScope, type MemoryStore } from '@jarvis/memory';
+import { readJarvisProjectConfig, type JarvisProjectConfig } from './project-config.js';
+
+export { readJarvisProjectConfig, type JarvisProjectConfig } from './project-config.js';
 
 export const PLAYBOOK_MEMORY_SOURCE = 'jarvis:playbook';
 
@@ -50,30 +53,6 @@ export function playbookSummary(d: PlaybookDigest): PlaybookSummary {
   };
 }
 
-interface ProjectJarvisConfig {
-  playbook?: string;
-  workflowsDir?: string;
-}
-
-async function readProjectConfig(projectRoot: string): Promise<ProjectJarvisConfig> {
-  try {
-    const raw = await readFile(path.join(projectRoot, '.jarvis', 'project.json'), 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== 'object') return {};
-    const obj = parsed as Record<string, unknown>;
-    const out: ProjectJarvisConfig = {};
-    if (typeof obj['playbook'] === 'string' && obj['playbook'].trim() !== '') {
-      out.playbook = obj['playbook'].trim();
-    }
-    if (typeof obj['workflowsDir'] === 'string' && obj['workflowsDir'].trim() !== '') {
-      out.workflowsDir = obj['workflowsDir'].trim();
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
 async function fileExists(abs: string): Promise<boolean> {
   try {
     const s = await stat(abs);
@@ -94,7 +73,7 @@ async function dirExists(abs: string): Promise<boolean> {
 
 async function resolveBriefPath(
   projectRoot: string,
-  config: ProjectJarvisConfig,
+  config: JarvisProjectConfig,
 ): Promise<string | undefined> {
   if (config.playbook) {
     const abs = path.join(projectRoot, config.playbook);
@@ -108,7 +87,7 @@ async function resolveBriefPath(
 
 async function resolveWorkflowsDir(
   projectRoot: string,
-  config: ProjectJarvisConfig,
+  config: JarvisProjectConfig,
 ): Promise<string | undefined> {
   if (config.workflowsDir) {
     const abs = path.join(projectRoot, config.workflowsDir);
@@ -296,7 +275,7 @@ export async function loadProjectPlaybook(
   projectRoot: string,
   memory?: MemoryStore,
 ): Promise<PlaybookDigest> {
-  const config = await readProjectConfig(projectRoot);
+  const config = await readJarvisProjectConfig(projectRoot);
   const briefPath = await resolveBriefPath(projectRoot, config);
   const workflowsDir = await resolveWorkflowsDir(projectRoot, config);
 

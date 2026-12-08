@@ -8,6 +8,8 @@ import {
   inferSpecType,
   mergeSpecReserveContext,
   nextSpecNumber,
+  looksLikeOrchestratorNudge,
+  projectUsesSdd,
   reserveSpecFeatureFolder,
   resolveSpecPathBrief,
   slugifySpecGoal,
@@ -33,6 +35,13 @@ describe('spec-folder helpers', () => {
     expect(slugifySpecGoal('Create an SDD FEAT for live clock on map bar')).not.toMatch(/feat/);
   });
 
+  it('does not slugify orchestrator nudge text', () => {
+    const nudge =
+      'You MUST call the tool delegate now. Do not claim a specialist is already working.';
+    expect(looksLikeOrchestratorNudge(nudge)).toBe(true);
+    expect(slugifySpecGoal(nudge)).toBe('change');
+  });
+
   it('picks the next number from existing folders', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-spec-num-'));
     leftovers.push(dir);
@@ -53,13 +62,75 @@ describe('spec-folder helpers', () => {
       goal: 'Create an SDD FEAT for live clock on the back office map bar',
     });
 
-    expect(reserved.id).toBe('FEAT-108');
-    expect(reserved.folderRel).toMatch(/^specs\/features\/FEAT-108-/);
-    expect(reserved.created).toBe(true);
-    expect(reserved.brief).toContain(reserved.folderRel);
-    expect(reserved.brief).toContain('Author: JARVIS');
+    expect(reserved?.id).toBe('FEAT-108');
+    expect(reserved?.folderRel).toMatch(/^specs\/features\/FEAT-108-/);
+    expect(reserved?.created).toBe(true);
+    expect(reserved?.brief).toContain(reserved!.folderRel);
+    expect(reserved?.brief).toContain('Author: JARVIS');
     const names = await readdir(path.join(dir, 'specs', 'features'));
     expect(names.some((n) => n.startsWith('FEAT-108-'))).toBe(true);
+  });
+
+  it('creates specs/features when sdd is explicitly true', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-spec-sddon-'));
+    leftovers.push(dir);
+    await mkdir(path.join(dir, '.jarvis'), { recursive: true });
+    await writeFile(path.join(dir, '.jarvis', 'project.json'), '{"sdd":true}\n', 'utf8');
+    expect(await projectUsesSdd(dir)).toBe(true);
+    const reserved = await reserveSpecFeatureFolder({
+      rootPath: dir,
+      goal: 'live clock on the map bar',
+    });
+    expect(reserved?.created).toBe(true);
+    expect(reserved?.folderRel).toMatch(/^specs\/features\/FEAT-001-/);
+  });
+
+  it('does not create specs/features when the project is not SDD', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-spec-nosdd-'));
+    leftovers.push(dir);
+    expect(await projectUsesSdd(dir)).toBe(false);
+    const reserved = await reserveSpecFeatureFolder({
+      rootPath: dir,
+      goal: 'Create an SDD FEAT for live clock',
+    });
+    expect(reserved).toBeUndefined();
+    await expect(readdir(path.join(dir, 'specs'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('honours explicit sdd=false even when specs/features exists', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-spec-off-'));
+    leftovers.push(dir);
+    await mkdir(path.join(dir, 'specs', 'features'), { recursive: true });
+    await mkdir(path.join(dir, '.jarvis'), { recursive: true });
+    await writeFile(path.join(dir, '.jarvis', 'project.json'), '{"sdd":false}\n', 'utf8');
+    expect(await projectUsesSdd(dir)).toBe(false);
+    expect(
+      await reserveSpecFeatureFolder({ rootPath: dir, goal: 'live clock on map bar' }),
+    ).toBeUndefined();
+  });
+
+  it('reuses the same type+slug folder on retry instead of minting a new id', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'jarvis-spec-retry-'));
+    leftovers.push(dir);
+    await mkdir(path.join(dir, 'specs', 'features'), { recursive: true });
+
+    const first = await reserveSpecFeatureFolder({
+      rootPath: dir,
+      goal: 'Create an SDD FEAT for live clock on the map bar',
+    });
+    const second = await reserveSpecFeatureFolder({
+      rootPath: dir,
+      goal: 'Create an SDD FEAT for live clock on the map bar',
+    });
+
+    expect(first?.created).toBe(true);
+    expect(second?.created).toBe(false);
+    expect(second?.folderRel).toBe(first?.folderRel);
+    expect(second?.brief).toMatch(/Resume this existing folder/);
+    const feats = (await readdir(path.join(dir, 'specs', 'features'))).filter((n) =>
+      n.startsWith('FEAT-'),
+    );
+    expect(feats).toHaveLength(1);
   });
 
   it('merges reserve brief into context under the 4k cap', () => {

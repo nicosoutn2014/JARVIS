@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJarvisProjectConfig } from '../project/playbook.js';
 
 export interface AgentPrompt {
   id: string;
@@ -75,28 +76,32 @@ export function clearAgentPromptCache(): void {
   specialistContractCache = undefined;
 }
 
-/**
- * Optional thin orientation file (infra + Mongo/TZ dig-in rules).
- * Appended for Jarvis and Stats — both dig into ClickNChef Mongo.
- * Missing file is fine — discovery tools + brain remain the source of truth.
- */
-function appendDomainOrientation(agentsDir: string, id: string, body: string): string {
-  if (id !== 'jarvis' && id !== 'stats') return body;
-  // Shared ClickNChef orientation lives next to Jarvis; Stats reuses it.
-  const domainFile = path.join(agentsDir, 'jarvis', 'domain-clicknchef.md');
+/** Click&Chef Mongo/TZ pointers — attach only when the mounted project is that domain. */
+export function loadClicknchefDomainOrientation(): string | undefined {
+  const domainFile = path.join(findAgentsDir(), 'jarvis', 'domain-clicknchef.md');
   try {
     const domain = readFileSync(domainFile, 'utf8').trim();
-    if (domain === '') return body;
-    return `${body}\n\n---\n\n${domain}`;
+    return domain === '' ? undefined : domain;
   } catch {
-    return body;
+    return undefined;
   }
+}
+
+export async function shouldAttachClicknchefDomain(project: {
+  displayName: string;
+  rootPath: string;
+}): Promise<boolean> {
+  if (/clicknchef/i.test(project.displayName) || /clicknchef/i.test(project.rootPath)) {
+    return true;
+  }
+  const cfg = await readJarvisProjectConfig(project.rootPath);
+  return typeof cfg.domain === 'string' && /clicknchef/i.test(cfg.domain);
 }
 
 /**
  * Load an agent's system prompt from `agents/<id>/system.md`.
  * Throws rather than falling back: an agent without its prompt is an agent
- * without its rules.
+ * without its rules. Domain packs are NOT baked in — attach per project.
  */
 export function loadAgentPrompt(id: string): AgentPrompt {
   const cached = cache.get(id);
@@ -114,12 +119,8 @@ export function loadAgentPrompt(id: string): AgentPrompt {
   if (prompt.id !== id) {
     throw new Error(`${file}: frontmatter id "${prompt.id}" does not match directory "${id}"`);
   }
-  const withDomain = {
-    ...prompt,
-    body: appendDomainOrientation(agentsDir, id, prompt.body),
-  };
-  cache.set(id, withDomain);
-  return withDomain;
+  cache.set(id, prompt);
+  return prompt;
 }
 
 /**

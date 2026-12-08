@@ -51,7 +51,7 @@ description).
 ## Prompt
 
 Jarvis system prompt teaches discovery + when to present; thin
-`agents/jarvis/domain-clicknchef.md` is appended for infra pointers only.
+`agents/jarvis/domain-clicknchef.md` is attached only when the mounted project is Click&Chef (path/name or `.jarvis/project.json` `domain`).
 
 ## Session working memory
 
